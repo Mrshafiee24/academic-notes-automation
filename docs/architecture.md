@@ -17,3 +17,7 @@ SQLite is bundled with Python; transactions provide persistent checkpoints. PyMu
 ## Acceptance
 
 Synthetic PDF with text -> persistent task -> mock/manual Markdown -> HTML -> actual PNG -> manifest hashes -> completed database row. Empty PDFs and empty Markdown fail explicitly. No network generation, no private artifacts in Git.
+
+## M1 document domain
+
+The local catalog identifies sources by SHA-256, records file metadata and reports pages without text. SourceRange represents inclusive one-based PDF pages; TXT and Markdown use a single logical page. Chapters can combine multiple ranges, split documents across chapters, and be reordered without changing their IDs. Extraction checks source hashes again and rejects ranges with textless pages. The existing renderer consumes the chapter text and records source hashes and ranges in its manifest without absolute paths. Catalog state is in memory until persistent task storage is introduced in M2; GUI selection and drag-and-drop are planned for M5.

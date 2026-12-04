@@ -7,19 +7,14 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-import pymupdf
 from markdown_it import MarkdownIt
 from playwright.sync_api import sync_playwright
 
+from .documents import Chapter, SourceRange, file_hash, inspect_document
+
 
 def extract_pdf(source: Path) -> str:
-    with pymupdf.open(source) as document:
-        if not document.is_pdf or document.needs_pass:
-            raise ValueError("Expected an unlocked PDF")
-        text = "\n\n".join(page.get_text() for page in document).strip()
-    if not text:
-        raise ValueError("PDF has no usable text; OCR may be required")
-    return text
+    return SourceRange(inspect_document(source)).extract()
 
 
 def mock_generate(text: str) -> str:
@@ -57,7 +52,7 @@ def render_png(html: str, destination: Path, channel: str | None = None) -> None
 
 
 def run_slice(
-    source: Path,
+    source: Path | Chapter,
     output_root: Path,
     database: Path,
     *,
@@ -73,12 +68,15 @@ def run_slice(
             "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL, "
             "source_hash TEXT NOT NULL, output_id TEXT NOT NULL, error TEXT)"
         )
-        digest = sha256(source.read_bytes()).hexdigest()
+        digest = (file_hash(source) if isinstance(source, Path) else
+                  sha256(json.dumps(source.references(), sort_keys=True).encode()).hexdigest())
         db.execute("INSERT INTO tasks VALUES (?, ?, ?, ?, NULL)",
                    (task_id, "preparing", digest, task_id))
         db.commit()
         try:
-            text = extract_pdf(source)
+            chapter = (Chapter(1, source.stem, (SourceRange(inspect_document(source)),))
+                       if isinstance(source, Path) else source)
+            text = chapter.extract()
             markdown = (
                 manual_markdown.read_text(encoding="utf-8")
                 if manual_markdown else mock_generate(text)
@@ -98,6 +96,8 @@ def run_slice(
                 artifacts[name] = sha256(payload).hexdigest()
             manifest = {
                 "task_id": task_id, "source_sha256": digest,
+                "chapter_id": chapter.id, "chapter_number": chapter.number,
+                "sources": chapter.references(),
                 "provider": "manual" if manual_markdown else "mock",
                 "status": "completed", "artifacts": artifacts,
             }

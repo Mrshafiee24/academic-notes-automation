@@ -7,6 +7,7 @@ from pathlib import Path
 import pymupdf
 import pytest
 
+from academic_notes_automation.documents import Chapter, SourceRange, inspect_document
 from academic_notes_automation.foundation import (
     extract_pdf,
     html_from_markdown,
@@ -55,7 +56,7 @@ def test_failure_persists(tmp_path):
         run_slice(source, tmp_path / "out", db)
     with sqlite3.connect(db) as connection:
         assert connection.execute("SELECT status, error FROM tasks").fetchone() == (
-            "failed", "ValueError"
+            "failed", "DocumentError"
         )
 
 
@@ -84,3 +85,22 @@ def test_real_pipeline(tmp_path):
     assert second != output
     assert "Linear regression" in (second / "notes.md").read_text(encoding="utf-8")
     assert (output / "1.png").read_bytes() == png
+
+
+def test_grouped_pipeline(tmp_path):
+    source = tmp_path / "lecture.pdf"
+    make_pdf(source, "Regression")
+    extra = tmp_path / "extra.txt"
+    extra.write_text("Supplement", encoding="utf-8")
+    chapter = Chapter(3, "Combined", (
+        SourceRange(inspect_document(source)), SourceRange(inspect_document(extra)),
+    ))
+    chrome = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+    output = run_slice(chapter, tmp_path / "out", tmp_path / "state.db",
+                       channel="chrome" if chrome.exists() else None)
+    assert "Regression\n\nSupplement" in (output / "notes.md").read_text(encoding="utf-8")
+    manifest = json.loads((output / "manifest.json").read_text())
+    assert manifest["chapter_id"] == chapter.id
+    assert manifest["chapter_number"] == 3
+    assert manifest["sources"] == chapter.references()
+    assert str(tmp_path) not in json.dumps(manifest)
