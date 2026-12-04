@@ -1,0 +1,12 @@
+# Roadmap
+
+- M0 / 0.1.0: foundation and vertical slice
+- M1 / 0.2.0: document ingestion, metadata, chapter grouping
+- M2 / 0.3.0: persistent queue, transitions, recovery
+- M3 / 0.4.0: providers, versioned prompts, validation
+- M4 / 0.5.0: math, RTL, semantic pagination, export
+- M5 / 0.6.0: desktop application
+- M6 / 0.9.0: integration and stabilization
+- M7 / 1.0.0: packaging and release
+
+Evaluate each milestone before advancing.
