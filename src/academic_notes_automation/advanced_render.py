@@ -117,7 +117,10 @@ def render_advanced(markdown: str, directory: Path, config: dict,
             signature = layout.pop("signatures")
             layout["content_sha256"] = sha256(json.dumps(signature, ensure_ascii=False,
                                                   sort_keys=True).encode()).hexdigest()
-            layout.update({"schema": 1, "math_count": math_count, "images": images,
+            # Preserve the validated DOM serialization before capture and
+            # before the queue independently digests files for publication.
+            layout.update({"schema": 2, "math_count": math_count, "images": images,
+                           "rendered_html_sha256": sha256(final_html.encode("utf-8")).hexdigest(),
                            "katex_version": "0.16.22", "browser_version": browser.version,
                            "fonts_sample": platform_fonts(page),
                            "engine_sha256": {

@@ -182,4 +182,23 @@ Python interpreter of a fresh wheel installation, without PYTHONPATH and with
 a new output directory. The harness uses the installed CLI, synthetic sources,
 186 math expressions, 85 table rows, 100 nested emphasis/identifier pairs,
 95 multiline string entries, 80 numbered items and a generated raster figure.
-It checks complete default, dark-theme and selected-page publications.
+It checks complete default, dark-theme and selected-page publications,
+including 99 hard line breaks, and exercises installed-CLI rejection of
+rehashed structural corruption in a disposable synthetic database.
+
+## Semantic structure and publication verification
+
+The paginator checks ordered semantic leaves, ancestor identities, formatting
+attributes, list numbering, hard breaks and indivisible atoms against the
+original DOM. Temporary identities are removed from the exported document.
+An independent streaming HTML parser reconciles block text and atom order,
+page/fragment references, math counts, image digests, CSS and CSP with the
+manifest. Layout schema 2 also preserves the validated HTML digest before
+capture and independent artifact hashing. Schema 1 historical publications
+remain verifiable; full rerender is required before selective recapture when
+layout provenance changes. The independent checks detect inconsistent
+metadata and post-render mutations even when artifact hashes are refreshed.
+They do not authenticate a coordinated rewrite of all trusted database and
+renderer provenance, prove arbitrary HTML safe, establish mathematical
+correctness, or independently prove pixel-level equivalence of PNG/PDF to
+Markdown. Preserve the trusted database and historical artifacts.

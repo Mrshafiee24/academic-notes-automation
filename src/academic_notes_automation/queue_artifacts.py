@@ -1,10 +1,13 @@
 """Immutable publication directories and artifact integrity checks."""
 
+import base64
 import json
 import os
 import re
 import struct
 import zlib
+from hashlib import sha256
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pymupdf
@@ -164,17 +167,194 @@ def verify_publication(directory: Path, expected: dict[str, str],
         raise ArtifactError("Manifest viewport does not match PNG")
 
 
+class _LayoutHTML(HTMLParser):
+    """Cross-check the serialized Chromium layout without launching a browser.
+
+    This verifies the renderer's output contract, not arbitrary HTML sanitization.
+    """
+
+    VOID = frozenset(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"])
+    STRUCTURAL = frozenset(["table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "blockquote"])
+    # Match the whitespace used by JavaScript String.trim() in paginate.js.
+    JS_SPACE = "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+    CSP = ("default-src 'none'; style-src 'unsafe-inline'; font-src data:; "
+           "img-src data:; base-uri 'none'; form-action 'none'")
+
+    def __init__(self):
+        super().__init__()
+        self.stack: list[str] = []
+        self.root_depth: int | None = None
+        self.roots = 0
+        self.pages: list[dict] = []
+        self.inner_count = 0
+        self.math = 0
+        self.atoms = 0
+        self.images: list[dict] = []
+        self.content: list[dict] = []
+        self.block: dict | None = None
+        self.css = sha256()
+        self.styles = 0
+        self.policies = 0
+
+    @staticmethod
+    def number(value: str | None) -> int:
+        if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", value):
+            raise ArtifactError("Invalid HTML layout reference")
+        return int(value)
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        depth = len(self.stack)
+        classes = (values.get("class") or "").split()
+        if (len(values) != len(attrs)
+                or tag in {"script", "iframe", "object", "embed", "base", "form"}
+                or any(name.startswith("on") for name in values)):
+            raise ArtifactError("Unexpected active or ambiguous HTML element")
+        if any(name in values for name in ("href", "xlink:href", "srcset", "action", "poster")):
+            raise ArtifactError("Unexpected HTML resource reference")
+        if "src" in values and (tag != "img" or self.root_depth is None):
+            raise ArtifactError("Unexpected HTML source reference")
+        if tag == "meta" and "http-equiv" in values:
+            if (self.stack != ["html", "head"] or self.policies
+                    or values["http-equiv"] != "Content-Security-Policy"
+                    or values.get("content") != self.CSP):
+                raise ArtifactError("Invalid HTML content security policy")
+            self.policies += 1
+        if tag == "style":
+            if self.stack != ["html", "head"] or self.styles:
+                raise ArtifactError("Unexpected stylesheet")
+            self.styles += 1
+        if values.get("id") == "pages":
+            if tag != "main" or self.roots:
+                raise ArtifactError("Invalid HTML layout root")
+            self.roots += 1
+            self.root_depth = depth
+        elif self.root_depth is not None:
+            relative = depth - self.root_depth
+            if relative == 1:
+                if tag != "section" or "sheet" not in classes:
+                    raise ArtifactError("Invalid HTML page container")
+                self.pages.append({"number": self.number(values.get("data-page")), "blocks": []})
+                self.inner_count = 0
+            elif relative == 2:
+                if tag != "div" or "inner" not in classes or self.inner_count:
+                    raise ArtifactError("Invalid HTML page body")
+                self.inner_count += 1
+            elif relative == 3:
+                block = self.number(values.get("data-block"))
+                self.pages[-1]["blocks"].append({
+                    "block": block,
+                    "fragment": self.number(values.get("data-fragment")),
+                })
+                if block == len(self.content) + 1:
+                    self.content.append({"text": [], "ids": []})
+                if block != len(self.content):
+                    raise ArtifactError("Invalid HTML block order")
+                self.block = self.content[-1]
+            if "ana-math" in classes or tag == "img":
+                self.atoms += 1
+                if self.block is None or self.number(values.get("data-atom")) != self.atoms:
+                    raise ArtifactError("Invalid HTML atom order")
+                self.block["ids"].append(str(self.atoms))
+                if tag == "img":
+                    src = values.get("src") or ""
+                    match = re.fullmatch(r"data:image/(png|jpeg);base64,(.+)", src)
+                    if not match or len(match[2]) > 12 * 1024 * 1024:
+                        raise ArtifactError("Invalid embedded image")
+                    try:
+                        payload = base64.b64decode(match[2], validate=True)
+                    except ValueError as exc:
+                        raise ArtifactError("Invalid embedded image encoding") from exc
+                    magic = PNG_SIGNATURE if match[1] == "png" else b"\xff\xd8\xff"
+                    if not payload.startswith(magic):
+                        raise ArtifactError("Invalid embedded image signature")
+                    ident = str(len(self.images) + 1)
+                    if values.get("data-asset") != ident:
+                        raise ArtifactError("Invalid embedded image order")
+                    self.images.append({"id": ident, "sha256": sha256(payload).hexdigest()})
+                else:
+                    self.math += 1
+        if tag not in self.VOID:
+            self.stack.append(tag)
+        elif self.root_depth is not None and depth - self.root_depth == 3:
+            self.block = None
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if not self.stack or self.stack.pop() != tag:
+            raise ArtifactError("Malformed serialized HTML layout")
+        if self.root_depth is not None:
+            relative = len(self.stack) - self.root_depth
+            if relative == 3:
+                self.block = None
+            if relative == 1 and self.inner_count != 1:
+                raise ArtifactError("Missing HTML page body")
+            if relative == 0:
+                self.root_depth = None
+
+    def handle_data(self, data):
+        if self.stack == ["html", "head", "style"]:
+            self.css.update(data.encode("utf-8"))
+        if self.block is not None and not (
+                self.stack[-1] in self.STRUCTURAL and not data.strip(self.JS_SPACE)):
+            self.block["text"].append(data)
+        if (self.root_depth is not None and len(self.stack) - self.root_depth <= 3
+                and data.strip()):
+            raise ArtifactError("Unexpected text outside an HTML layout block")
+
+
+def verify_html_layout(path: Path, layout: dict) -> None:
+    parser = _LayoutHTML()
+    try:
+        with path.open(encoding="utf-8", newline="") as stream:
+            while chunk := stream.read(1024 * 1024):
+                parser.feed(chunk)
+        parser.close()
+    except (UnicodeError, RecursionError) as exc:
+        raise ArtifactError("Invalid serialized HTML layout") from exc
+    content = [{"text": "".join(block["text"]), "ids": block["ids"]} for block in parser.content]
+    digest = sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    if (parser.stack or parser.roots != 1 or parser.root_depth is not None
+            or parser.styles != 1 or parser.policies != 1
+            or parser.css.hexdigest() != layout["engine_sha256"]["css"]
+            or digest != layout["content_sha256"]
+            or parser.pages != [{k: p[k] for k in ("number", "blocks")} for p in layout["pages"]]
+            or parser.math != layout["math_count"] or parser.images != layout["images"]):
+        raise ArtifactError("HTML layout does not match manifest")
+
+
+def _sha256_string(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
 def verify_layout(directory: Path, expected: dict[str, str], manifest: dict) -> None:
     config = settings(manifest["render_config"])
+    if config != manifest["render_config"]:
+        raise ArtifactError("Incomplete render configuration")
     layout = manifest.get("layout")
-    if not isinstance(layout, dict) or layout.get("schema") != 1 or layout.get("coverage") != "verified":
+    if (not isinstance(layout, dict) or type(layout.get("schema")) is not int
+            or layout["schema"] not in (1, 2) or layout.get("coverage") != "verified"):
         raise ArtifactError("Invalid layout metadata")
-    if (not isinstance(layout.get("content_sha256"), str)
-            or not re.fullmatch(r"[a-f0-9]{64}", layout["content_sha256"])
+    if layout["schema"] == 2 and (
+            not _sha256_string(layout.get("rendered_html_sha256"))
+            or layout["rendered_html_sha256"] != expected["notes.html"]):
+        raise ArtifactError("HTML differs from validated renderer snapshot")
+    if (not _sha256_string(layout.get("content_sha256"))
             or type(layout.get("math_count")) is not int or layout["math_count"] < 0
             or not isinstance(layout.get("warnings"), list)
             or not isinstance(layout.get("images"), list)):
         raise ArtifactError("Invalid layout provenance")
+    engine = layout.get("engine_sha256")
+    if (not isinstance(engine, dict) or set(engine) != {"katex", "pagination", "css"}
+            or not all(_sha256_string(digest) for digest in engine.values())
+            or any(not isinstance(layout.get(key), str) or not layout[key]
+                   for key in ("katex_version", "browser_version"))
+            or not isinstance(layout.get("fonts_sample"), list)):
+        raise ArtifactError("Invalid rendering engine provenance")
     pages = layout.get("pages")
     if not isinstance(pages, list) or not 1 <= len(pages) <= 500:
         raise ArtifactError("Invalid page count")
@@ -183,7 +363,8 @@ def verify_layout(directory: Path, expected: dict[str, str], manifest: dict) -> 
     previous, fragment = 0, 0
     names = {"notes.md", "notes.html", "manifest.json"}
     for n, page in enumerate(pages, 1):
-        if (not isinstance(page, dict) or page.get("number") != n
+        if (not isinstance(page, dict) or type(page.get("number")) is not int
+                or page["number"] != n
                 or type(page.get("used_height")) is not int
                 or not 0 < page["used_height"] <= config["height"] - 2*config["padding"] + 1
                 or not isinstance(page.get("blocks"), list) or not page["blocks"]):
@@ -198,7 +379,7 @@ def verify_layout(directory: Path, expected: dict[str, str], manifest: dict) -> 
                 fragment += 1
             else:
                 raise ArtifactError("Missing or reordered layout block")
-            if item.get("fragment") != fragment:
+            if type(item.get("fragment")) is not int or item["fragment"] != fragment:
                 raise ArtifactError("Invalid fragment sequence")
             previous = block
         if config["format"] in ("png", "both"):
@@ -231,3 +412,4 @@ def verify_layout(directory: Path, expected: dict[str, str], manifest: dict) -> 
             raise ArtifactError("Invalid PDF data") from exc
     if names != set(expected) or names != {path.name for path in directory.iterdir()}:
         raise ArtifactError("Unexpected paginated artifact set")
+    verify_html_layout(directory / "notes.html", layout)

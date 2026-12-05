@@ -2,6 +2,11 @@
 
 ## 0.5.0
 
+- Validate semantic structure across fragments, including hard breaks and
+  nested formatting. Independently reconcile exported HTML, content and
+  CSS digests, embedded images, math counts and page references with the
+  manifest. Record the validated renderer snapshot in layout schema 2.
+
 - Preserve zero-based list numbering, original continuation direction and
   heading chains before oversized content; reject malformed image paths.
 - Use an explicitly offline render context with service workers blocked.

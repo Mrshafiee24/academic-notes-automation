@@ -44,6 +44,78 @@
     };
     source.querySelectorAll(atoms).forEach((el, i) => { el.dataset.atom = String(i + 1); });
     const originals = blocks.map(signature);
+    // Text and math/image IDs alone cannot detect lost emphasis, code
+    // wrappers, hard breaks or other non-text structure. Assign temporary
+    // identities to semantic nodes (not KaTeX's internal implementation).
+    // Verify their ancestry and attributes, allowing only deliberate splits.
+    const records = new Map();
+    const indivisible = atoms + ",br,hr";
+    const identity = "data-ana-structure";
+    const attributes = el => JSON.stringify([...el.attributes]
+        .filter(a => ![identity, "data-block", "data-fragment", "dir"].includes(a.name)
+            && !(el.tagName === "OL" && a.name === "start"))
+        .map(a => [a.name, a.value]).sort((a, b) => a[0].localeCompare(b[0])));
+    const mark = el => {
+        const id = String(records.size + 1);
+        const parent = el.parentElement;
+        const number = el.tagName === "LI" && parent?.tagName === "OL"
+            ? parent.start + [...parent.children].indexOf(el) : null;
+        records.set(id, {tag: el.tagName, attrs: attributes(el),
+            dir: el.getAttribute("dir"), resolved: getComputedStyle(el).direction,
+            number, empty: false,
+            atomic: el.matches(indivisible) ? el.innerHTML : null});
+        el.setAttribute(identity, id);
+        if (!el.matches(indivisible)) [...el.children].forEach(mark);
+    };
+    blocks.forEach(mark);
+    // Adjacent text runs under the same original ancestor path may be split
+    // across pages. All other leaves, including originally empty nodes,
+    // must survive exactly once in their original order.
+    const mergeRuns = runs => {
+        const result = [];
+        for (const entry of runs) {
+            const last = result[result.length - 1];
+            if (entry[1] === "text" && last?.[1] === "text" && entry[0] === last[0])
+                last[2] += entry[2];
+            else result.push([...entry]);
+        }
+        return result;
+    };
+    const structure = (root, original = false) => {
+        const runs = [];
+        const fail = () => { throw Error("LAYOUT_STRUCTURE:" + (root.dataset.block || "0")); };
+        const visit = (node, path) => {
+            if (node.nodeType === Node.TEXT_NODE) {
+                if (!node.data.trim() && node.parentElement.matches("table,thead,tbody,tfoot,tr,ul,ol,blockquote"))
+                    return;
+                if (node.data) runs.push([path, "text", node.data]);
+                return;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE) return;
+            const id = node.getAttribute(identity);
+            const record = records.get(id);
+            const dir = node.getAttribute("dir");
+            if (!record || record.tag !== node.tagName || record.attrs !== attributes(node)
+                || (dir !== record.dir && !(record.dir === "auto" && dir === record.resolved)))
+                fail();
+            if (record.number !== null && (node.parentElement?.tagName !== "OL"
+                || node.parentElement.start + [...node.parentElement.children].indexOf(node) !== record.number))
+                fail();
+            const next = path + "/" + id;
+            if (record.atomic !== null) {
+                if (node.innerHTML !== record.atomic) fail();
+                runs.push([next, "atom"]);
+                return;
+            }
+            const start = runs.length;
+            [...node.childNodes].forEach(child => visit(child, next));
+            if (original && runs.length === start) record.empty = true;
+            if (record.empty && runs.length === start) runs.push([next, "empty"]);
+        };
+        visit(root, "");
+        return mergeRuns(runs);
+    };
+    const originalStructures = blocks.map(block => structure(block, true));
     // Resolve the original auto direction before detaching the source.
     // A continuation may start with a different script than its original block.
     const directions = new Map(blocks.filter(el => el.getAttribute("dir") === "auto")
@@ -350,8 +422,13 @@
         if (pieces.map(x => x.text).join("") !== originals[i].text
             || JSON.stringify(pieces.flatMap(x => x.ids)) !== JSON.stringify(originals[i].ids))
             throw Error("LAYOUT_COVERAGE:" + (i + 1));
+        if (JSON.stringify(mergeRuns(fragments[i].flatMap(el => structure(el))))
+                !== JSON.stringify(originalStructures[i]))
+            throw Error("LAYOUT_STRUCTURE:" + (i + 1));
     }
     if (previous !== blocks.length) throw Error("LAYOUT_COVERAGE");
+    // Never expose internal validation identities in the static publication.
+    pages.querySelectorAll("[" + identity + "]").forEach(el => el.removeAttribute(identity));
     return {pages: info, block_count: blocks.length, warnings, coverage: "verified",
         signatures: originals, html: pages.outerHTML};
 })

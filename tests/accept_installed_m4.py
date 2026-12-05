@@ -20,7 +20,7 @@ from academic_notes_automation.queue_artifacts import validate_png
 
 
 def fixture():
-    prose = " ".join(
+    prose = "  \n".join(
         f"نمونه {i:03d}: مقدار ۱۲٫۵ و 0.125 (n = 32)، "
         f"***nested_{i:03d}*** با شناسه `CODE_TOKEN_{i:03d}` و $x_i$؛"
         for i in range(100)
@@ -81,6 +81,8 @@ def main():
         cfg = manifest["render_config"]
         pages = layout["pages"]
         assert layout["coverage"] == "verified"
+        assert layout["schema"] == 2
+        assert layout["rendered_html_sha256"] == hashes["notes.html"]
         assert layout["engine_sha256"]["pagination"] == file_hash(pkg / "assets/paginate.js")
         assert layout["engine_sha256"]["katex"] == file_hash(pkg / "assets/katex/katex.min.js")
         assert set(hashes) == {p.name for p in folder.iterdir()}
@@ -142,6 +144,7 @@ def main():
                     rows: [...document.querySelectorAll('tbody tr')].map(n=>n.cells[0].textContent),
                     nested: [...document.querySelectorAll('strong em,em strong')].map(n=>n.textContent),
                     identifiers: [...document.querySelectorAll('p code')].map(n=>n.textContent),
+                    breaks: document.querySelectorAll('.inner p br').length,
                     lists: [...document.querySelectorAll('.inner > ol')].map(n=>[n.start,n.children.length]),
                     code: [...document.querySelectorAll('.inner > pre code')].map(n=>n.textContent).join(''),
                     atoms: [...document.querySelectorAll('.ana-math,img')].map(n=>Number(n.dataset.atom)),
@@ -161,6 +164,7 @@ def main():
         assert actual["rows"] == [f"ROW_{i:03d}" for i in range(85)]
         assert actual["nested"] == [f"nested_{i:03d}" for i in range(100)]
         assert actual["identifiers"] == [f"CODE_TOKEN_{i:03d}" for i in range(100)]
+        assert actual["breaks"] == 99
         assert actual["code"] == "text = '''\n" + "\n".join(
             f"LITERAL_{i:03d} = synthetic gradient update" for i in range(95)) + "\n'''\n"
         offset = 0
@@ -183,11 +187,46 @@ def main():
     assert all(file_hash(original / name) == digest for name, digest in hashes.items())
     cli("rerender", task, "--selected-pages", 2)
     cli("run")
-    _, selected, selected_hashes = verify(task)
+    selected_folder, selected, selected_hashes = verify(task)
     assert selected["layout"]["selection"]["pages"] == [2]
     assert all(selected_hashes[n] == h for n,h in dark_hashes.items()
                if n not in {"2.png", "manifest.json"})
     q = Queue(database)
+    # Exercise the installed CLI's rejection of a consistently rehashed
+    # artifact set. Only this disposable synthetic acceptance database is
+    # altered; restore its original records and files even on failure.
+    html = selected_folder / "notes.html"
+    manifest_path = selected_folder / "manifest.json"
+    original_html = html.read_bytes()
+    original_manifest = manifest_path.read_bytes()
+    assert b"<br>" in original_html
+    try:
+        html.write_bytes(original_html.replace(b"<br>", b"", 1))
+        damaged = json.loads(original_manifest)
+        damaged["artifacts"]["notes.html"] = file_hash(html)
+        manifest_path.write_text(json.dumps(damaged), encoding="utf-8")
+        damaged_hashes = damaged["artifacts"] | {"manifest.json": file_hash(manifest_path)}
+        with q.transaction() as db:
+            db.execute("UPDATE queue_tasks SET artifacts=? WHERE id=?",
+                       (json.dumps(damaged_hashes), task))
+            db.execute("UPDATE publications SET hashes=? WHERE attempt=?",
+                       (json.dumps(damaged_hashes), selected["attempt_id"]))
+        result = subprocess.run(
+            [str(executable), "queue", "--database", str(database), "verify", task],
+            cwd=root, env={**os.environ, "PYTHONUTF8": "1"}, capture_output=True,
+            encoding="utf-8", timeout=120, check=False,
+        )
+        assert result.returncode == 2 and "validated renderer snapshot" in result.stderr
+        print("INSTALLED CLI REJECTED REHASHED STRUCTURAL CORRUPTION", flush=True)
+    finally:
+        html.write_bytes(original_html)
+        manifest_path.write_bytes(original_manifest)
+        with q.transaction() as db:
+            db.execute("UPDATE queue_tasks SET artifacts=? WHERE id=?",
+                       (json.dumps(selected_hashes), task))
+            db.execute("UPDATE publications SET hashes=? WHERE attempt=?",
+                       (json.dumps(selected_hashes), selected["attempt_id"]))
+    assert cli("verify", task) == {"verified": True}
     assert sum(e["new"] == "Generating" for e in q.history(task)) == 1
     assert q.check_integrity() and cli("run") == []
     print("INSTALLED M4 COMPLEX ACCEPTANCE PASS", flush=True)
