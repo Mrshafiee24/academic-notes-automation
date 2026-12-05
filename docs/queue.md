@@ -36,8 +36,8 @@ their original chapter numbers as historical provenance.
 | --- | --- |
 | Pending | Preparing, Paused, Cancelled |
 | Preparing | Generating, Validating (cached), Awaiting User |
-| Generating | Validating |
-| Awaiting User | Pending (manual supply), Paused, Cancelled |
+| Generating | Validating, Awaiting User (M3 review) |
+| Awaiting User | Pending (manual supply/review/source recovery), Paused, Cancelled |
 | Validating | Rendering |
 | Rendering | Exporting |
 | Exporting | Completed |
@@ -50,8 +50,9 @@ Active states also permit Failed on pipeline failure, Paused or Cancelled
 at cooperative checkpoints, and Pending during recovery. The control API
 restricts actions further than the raw transition graph. History records all
 committed state transitions; skipped tasks are Cancelled with reason skip.
-Retry increments the retry count and reuses intact cached content. Restart
-increments the revision and clears the generation cache and manual input.
+Retry increments the retry count and reuses intact cached content, including
+accepted M3 sections. Restart increments the revision and clears the generation
+cache and manual input; M3 creates a new run and preserves prior run records.
 Rerender increments the revision and retains the cached Markdown. Earlier
 published output references are retained until a new successful publication.
 The publication table retains all previous published attempts.
@@ -137,7 +138,8 @@ Every queue command accepts a database option before the subcommand:
 
 Add options: --project, --course, --number, --title, repeatable --pages
 (one per source, START:END or all), --provider mock/manual, --prompt-version,
---prompt-config (JSON object), --output, --channel chrome/msedge, --width,
+--prompt-config (JSON object) or --prompt-config-file (UTF-8 JSON), --template
+(opt into M3), --output, --channel chrome/msedge, --width,
 --height and --padding. Width is 320-4000 pixels, height 320-6000 pixels
 (viewport minimum; full-page PNG can be taller), padding at most one quarter
 of the shorter viewport dimension. Default 1100 x 1350 with 24 px padding.
@@ -147,8 +149,10 @@ processed pending tasks and returns nonzero if one fails;
 invalid operations and unavailable worker locks return nonzero. Inspect list
 and history for individual outcomes; Awaiting User is not an error. Source
 paths and configuration are local/private; CLI show and list omit cached note
-text. Prompt metadata is stored for future providers; mock simply copies
-extracted text under a heading, and manual input is explicitly supplied.
+text. With no template, legacy mock copies extracted text under a heading,
+and manual input is explicitly supplied. With a template, M3 plans bounded
+sections, stores versioned prompts and validates responses before publication.
+See [generation guide](generation.md) for additional commands and states.
 
 ## Verification
 

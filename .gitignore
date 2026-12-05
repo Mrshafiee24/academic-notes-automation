@@ -21,7 +21,9 @@ manifest.json
 *.db
 *.db-*
 *.worker.lock
+*.ana-request.json
 .partial-*/
+.partial-*
 *.pdf
 *.png
 !.github/**

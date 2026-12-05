@@ -1,6 +1,6 @@
 # Academic Notes Automation (ANA)
 
-Local-first academic notes workflow for Python 3.10+ and Windows. Version 0.3.0 adds a persistent chapter queue, independent of ChatGPT Notes Capture.
+Local-first academic notes workflow for Python 3.10+ and Windows. Version 0.4.0 adds versioned generation, section planning, assisted import and structural validation to the persistent chapter queue. Independent of ChatGPT Notes Capture.
 
 ## Setup
 
@@ -27,8 +27,8 @@ ignored `inputs/` directory, or outside the repository.
 
     ana queue project-add university "University"
     ana queue course-add ml university "Machine Learning"
-    ana queue add inputs/lecture.pdf inputs/supplement.txt --pages 1:3 --pages all --project university --course ml --number 1 --channel chrome
-    ana queue add inputs/lecture.pdf --pages 4:6 --project university --course ml --number 2 --channel chrome
+    ana queue add inputs/lecture.pdf inputs/supplement.txt --pages 1:3 --pages all --project university --course ml --number 1 --template academic --channel chrome
+    ana queue add inputs/lecture.pdf --pages 4:6 --project university --course ml --number 2 --template academic --provider manual --channel chrome
     ana queue list
     ana queue run
     ana queue verify TASK_ID
@@ -37,15 +37,39 @@ Replace TASK_ID with the returned ID. Each chapter has one durable task; repeati
 an identical add returns its ID. Completed tasks are not run again unless explicitly
 restarted or rerendered. Use `ana queue --help` for all commands.
 
-For manual notes, add a chapter with `--provider manual`, run the queue, then use
-`ana queue supply TASK_ID inputs/notes.md` followed by `ana queue run`.
+## Versioned generation and assisted notes (M3)
+
+Select `--template academic --prompt-version 1` on new tasks to use the M3
+engine. The legacy M2 workflow remains available when no template is selected.
+The default academic template requests graduate-level notes in Persian, with
+English technical terms, notation and code. It does not guarantee scientific accuracy.
+
+    ana queue providers
+    ana queue templates
+    ana queue prepare TASK_ID
+    ana queue sections TASK_ID
+    ana queue manual-export TASK_ID 1 runtime/section-1.ana-request.json
+    ana queue run
+    ana queue supply TASK_ID inputs/answer-1.md --section 1
+    ana queue validation TASK_ID
+    ana queue run
+
+For manual tasks, copy the exported prompt into the service or model of your
+choice yourself, and save the Markdown answer with its exact completion marker.
+Repeat for each outstanding section. No data is sent automatically. Use
+`--prompt-config-file inputs/settings.json` for JSON settings, including
+`"require_review": true`, context limits, course and chapter instructions.
+Use `review-content` and `approve` when review is required. The mock provider
+is a deterministic test fixture, not an LLM or a summarizer.
+
 To change image dimensions without regenerating Markdown, use
 `ana queue rerender TASK_ID --width 1200 --height 1400` and run again.
-See the [queue guide](docs/queue.md) for all operations and recovery semantics.
+See the [generation guide](docs/generation.md) and [queue guide](docs/queue.md)
+for all operations, settings, validation and recovery semantics.
 
-The database stores local paths and private Markdown. Keep it, source files and
-output directories private; SQLite is not encrypted. The mock provider does not
-produce academic summaries. No remote generation is performed.
+The database stores local paths, private prompts, extracted source sections and
+Markdown. Keep it, source files, exported request packages and output directories
+private; SQLite is not encrypted. No remote generation is performed.
 
 ## Verification
 
@@ -53,5 +77,6 @@ produce academic summaries. No remote generation is performed.
     .venv\Scripts\python.exe -m ruff check .
 
 See [architecture](docs/architecture.md), [queue guide](docs/queue.md) and
-[roadmap](ROADMAP.md). M2 uses full-page screenshots; semantic pagination,
-math rendering, production providers and desktop UI remain future milestones.
+[roadmap](ROADMAP.md). M3 uses full-page screenshots; semantic pagination,
+math rendering and desktop UI remain future milestones. Automatic remote/local
+LLM providers are not included and require separate authorization or evaluation.

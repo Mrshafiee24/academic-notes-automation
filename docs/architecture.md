@@ -12,7 +12,7 @@ The minimal vertical slice extracts PDF text with PyMuPDF, obtains deterministic
 
 ## Tradeoffs
 
-SQLite is bundled with Python; transactions provide persistent checkpoints. PyMuPDF detects empty text, but does not perform OCR. Playwright permits independent browser rendering without foreground tab access; installed Chrome or bundled Chromium can be used. M2 uses no GUI or GPU inference. Math, semantic page bounds and production prompt management are deferred. Large documents may yield very tall screenshots; use bounded chapters.
+SQLite is bundled with Python; transactions provide persistent checkpoints. PyMuPDF detects empty text, but does not perform OCR. Playwright permits independent browser rendering without foreground tab access; installed Chrome or bundled Chromium can be used. M3 uses no GUI or GPU inference. Math typesetting and semantic page bounds are deferred. Large documents may yield very tall screenshots; use bounded chapters.
 
 ## Acceptance
 
@@ -43,3 +43,25 @@ The original single-run `tasks` table is separate from `queue_tasks`; legacy
 results are not automatically imported into the new queue. The two workflows
 can share a database without rewriting prior results. See [queue internals and
 operations](queue.md) for schema, transitions, recovery and limitations.
+
+## M3 generation engine
+
+`prompts.py` composes immutable template versions and effective academic
+settings. `providers.py` defines a synchronous, local-only request/result
+contract; the supported implementations are deterministic Mock and Assisted
+Manual. `generation.py` stores a versioned generation snapshot, prepares a
+sealed ordered plan over M1 source ranges, and persists each section response
+and its validation report before proceeding. `content_validation.py` provides
+structural diagnostics, not academic fact verification.
+
+Generation is independent of the renderer. The M2 worker lock and transactions
+protect generation checkpoints. Manual tasks wait for explicit import;
+optional review waits for a separate approval. Reconfiguration or selective
+regeneration creates a new run, retaining previous generation records.
+Every M3 publication is linked to its immutable run and the generation
+metadata is verified again during M2 publication/recovery. Render-only revisions
+reuse the same validated Markdown and generation run.
+
+The M3 path is explicitly selected with a template; existing M2 tasks and
+legacy CLI calls keep their original behavior. See [generation internals and
+operations](generation.md) for the schema, provider limits and privacy contract.

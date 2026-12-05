@@ -11,8 +11,10 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
+from . import generation
 from .documents import Chapter, Document, DocumentCatalog, SourceRange, file_hash, inspect_document
 from .foundation import html_from_markdown, mock_generate, render_png
+from .prompts import effective_settings
 from .queue_artifacts import (
     ALL_NAMES,
     NAMES,
@@ -30,7 +32,7 @@ ACTIVE = ("Preparing", "Generating", "Validating", "Rendering", "Exporting")
 TRANSITIONS = {
     "Pending": {"Preparing", "Paused", "Cancelled"},
     "Preparing": {"Generating", "Validating", "Awaiting User"},
-    "Generating": {"Validating"},
+    "Generating": {"Validating", "Awaiting User"},
     "Awaiting User": {"Pending", "Paused", "Cancelled"},
     "Validating": {"Rendering"},
     "Rendering": {"Exporting"},
@@ -139,6 +141,8 @@ class Queue:
                                       "markdown IS NOT NULL AND markdown_hash IS NULL"):
                     db.execute("UPDATE queue_tasks SET markdown_hash=? WHERE id=?",
                                (text_hash(row["markdown"]), row["id"]))
+            generation.initialize(db)
+        self.generation = generation.GenerationEngine(self)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -224,7 +228,8 @@ class Queue:
     def add(self, chapter: Chapter, output: Path, *, project: str = "default",
             course: str = "default", provider: str = "mock",
             prompt_version: str = "1", prompt_config: dict | None = None,
-            channel: str | None = None, render_config: dict | None = None) -> str:
+            channel: str | None = None, render_config: dict | None = None,
+            template: str | None = None) -> str:
         if provider not in {"mock", "manual"}:
             raise QueueError("Unsupported provider")
         if channel not in {None, "chrome", "msedge"}:
@@ -234,7 +239,8 @@ class Queue:
         if prompt_config is not None and not isinstance(prompt_config, dict):
             raise QueueError("Prompt configuration must be an object")
         config = json.dumps(render_settings(render_config), sort_keys=True)
-        prompt = json.dumps(prompt_config or {}, sort_keys=True, allow_nan=False)
+        settings = effective_settings(prompt_config) if template is not None else prompt_config or {}
+        prompt = json.dumps(settings, sort_keys=True, allow_nan=False)
         root = output.resolve()
         if root.exists() and not root.is_dir():
             raise QueueError("Output root must be a directory")
@@ -250,7 +256,9 @@ class Queue:
             ).fetchone()
             if existing is not None:
                 previous = self._chapter(db, existing["id"])
+                old_run = generation.current(db, existing["id"])
                 if (previous.title == chapter.title and previous.references() == chapter.references()
+                        and (old_run["snapshot"]["template"] if old_run else None) == template
                         and existing["provider"] == provider
                         and existing["prompt_version"] == prompt_version
                         and json.loads(existing["prompt_config"]) == json.loads(prompt)
@@ -272,6 +280,10 @@ class Queue:
                         prompt, str(root), channel, now(), config))
             db.execute("INSERT INTO transitions(task_id,new,at,reason) VALUES (?,?,?,?)",
                        (ident, "Pending", now(), "created"))
+            if template is not None:
+                snapshot = generation.make_snapshot(db, template, prompt_version, settings,
+                                                    course, chapter, provider)
+                generation.create_run(db, ident, snapshot)
         return ident
 
     def get(self, ident: str) -> dict:
@@ -390,11 +402,16 @@ class Queue:
                 db.execute("UPDATE queue_tasks SET revision=revision+1,error=NULL WHERE id=?",
                            (ident,))
                 if action == "restart":
+                    generation.reset(db, ident)
                     db.execute("UPDATE queue_tasks SET markdown=NULL,markdown_hash=NULL,"
                                "manual=NULL WHERE id=?",
                                (ident,))
 
-    def supply(self, ident: str, markdown: str) -> None:
+    def supply(self, ident: str, markdown: str, ordinal: int | None = None) -> list[dict] | None:
+        if self.generation.state(ident) is not None:
+            return self.generation.supply(ident, markdown, ordinal)
+        if ordinal is not None:
+            raise QueueError("Legacy task has no sections")
         validate_markdown(markdown)
         with self.transaction() as db:
             row = db.execute("SELECT provider FROM queue_tasks WHERE id=?", (ident,)).fetchone()
@@ -402,6 +419,7 @@ class Queue:
                 raise QueueError("Task is not a manual provider task")
             self._move(db, ident, "Pending", "manual import", "Awaiting User")
             db.execute("UPDATE queue_tasks SET manual=? WHERE id=?", (markdown, ident))
+        return None
 
     def recover(self) -> int:
         """The OS lock prevents recovery from racing a live worker."""
@@ -501,15 +519,29 @@ class Queue:
             _, final = publication_paths(Path(publication["root"]), ident, publication["attempt"])
             if str(final) == task["output_dir"]:
                 expected = json.loads(publication["hashes"])
-                if expected != json.loads(task["artifacts"]):
+                if (not isinstance(expected, dict) or set(expected) != set(ALL_NAMES)
+                        or expected != json.loads(task["artifacts"])):
                     raise QueueError("Publication reference mismatch")
-                verify_publication(final, expected, ident, publication["attempt"], metadata={
+                metadata = {
                     "chapter_id": task["chapter_id"],
                     "sources": self.chapter(ident).references(),
                     "provider": task["provider"],
                     "prompt_version": task["prompt_version"],
                     "revision": publication["revision"],
-                })
+                    "generation": None,
+                }
+                with self.transaction() as db:
+                    link = db.execute("SELECT run_id FROM generation_publications WHERE attempt=?",
+                                      (publication["attempt"],)).fetchone()
+                    if link:
+                        provenance = self.generation.metadata_in_transaction(
+                            db, ident, expected["notes.md"], link["run_id"])
+                        historical = generation.current(db, ident, link["run_id"])
+                        metadata.update(generation=provenance, provider=provenance["provider"],
+                                        prompt_version=provenance["version"],
+                                        sources=historical["snapshot"]["sources"])
+                verify_publication(final, expected, ident, publication["attempt"],
+                                   metadata=metadata)
                 return True
         raise QueueError("Missing publication record")
 
@@ -536,6 +568,9 @@ class Queue:
             db.execute("INSERT INTO publications(attempt,task_id,revision,root,status,created)"
                        " VALUES(?,?,?,?,?,?)",
                        (attempt, ident, task["revision"], task["output_root"], "staging", now()))
+            run = generation.current(db, ident)
+            if run:
+                db.execute("INSERT INTO generation_publications VALUES(?,?)", (attempt, run["id"]))
             db.execute("UPDATE queue_tasks SET attempt=? WHERE id=?", (attempt, ident))
         return attempt
 
@@ -575,7 +610,18 @@ class Queue:
                 "prompt_version": row["prompt_version"],
                 "render_config": render_settings(json.loads(row["render_config"])),
                 "revision": row["revision"],
+                "generation": None,
             }
+            run = generation.current(db, ident)
+            link = db.execute("SELECT run_id FROM generation_publications WHERE attempt=?",
+                              (attempt,)).fetchone()
+            if run:
+                if not link or link["run_id"] != run["id"]:
+                    raise QueueError("Publication generation identity mismatch")
+                metadata["generation"] = self.generation.metadata_in_transaction(
+                    db, ident, row["markdown_hash"])
+            elif link:
+                raise QueueError("Missing current generation run")
             if final.exists():
                 if stage.exists():
                     raise QueueError("Publication destination already exists")
@@ -596,13 +642,19 @@ class Queue:
             task = self.get(ident)
             chapter = self.chapter(ident)
             markdown = task["markdown"]
+            run = self.generation.state(ident)
             if markdown is None:
-                text = chapter.extract()
-                if task["provider"] == "manual" and task["manual"] is None:
-                    self._advance(ident, "Preparing", "Awaiting User")
-                    return
-                self._advance(ident, "Preparing", "Generating")
-                markdown = task["manual"] if task["provider"] == "manual" else mock_generate(text)
+                if run is not None:
+                    markdown = self.generation.generate(ident, chapter, run)
+                    if markdown is None:
+                        return
+                else:
+                    text = chapter.extract()
+                    if task["provider"] == "manual" and task["manual"] is None:
+                        self._advance(ident, "Preparing", "Awaiting User")
+                        return
+                    self._advance(ident, "Preparing", "Generating")
+                    markdown = task["manual"] if task["provider"] == "manual" else mock_generate(text)
                 validate_markdown(markdown)
                 self._advance(ident, "Generating", "Validating", markdown=markdown,
                               markdown_hash=text_hash(markdown))
@@ -612,6 +664,7 @@ class Queue:
                     raise QueueError("Saved Markdown integrity check failed")
                 self._advance(ident, "Preparing", "Validating")
             config = render_settings(json.loads(task["render_config"]))
+            provenance = self.generation.metadata(ident, text_hash(markdown)) if run else None
             html = html_from_markdown(markdown, padding=config["padding"])
             root = Path(task["output_root"])
             attempt = self._begin_attempt(ident, task)
@@ -629,12 +682,15 @@ class Queue:
             if width != config["width"] or height < config["height"]:
                 raise QueueError("Unexpected PNG dimensions")
             hashes = digest_artifacts(staging, NAMES)
-            write_durable(staging / "manifest.json", json.dumps({
+            manifest = {
                 "task_id": ident, "attempt_id": attempt, "chapter_id": chapter.id,
                 "chapter_number": chapter.number, "sources": chapter.references(),
                 "provider": task["provider"], "prompt_version": task["prompt_version"],
                 "render_config": config, "revision": task["revision"],
-                "status": "completed", "artifacts": hashes}, indent=2))
+                "status": "completed", "artifacts": hashes}
+            if run is not None:
+                manifest["generation"] = provenance
+            write_durable(staging / "manifest.json", json.dumps(manifest, indent=2))
             hashes = digest_artifacts(staging, ALL_NAMES)
             self._prepare_publication(ident, attempt, hashes)
             self._finish_publication(ident, attempt)

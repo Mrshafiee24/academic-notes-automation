@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- Opt-in versioned generation with immutable academic/custom prompt snapshots.
+- Local provider contract, deterministic Mock and explicitly assisted Manual.
+- UTF-8 byte budget planning, sealed ordered source coverage and persistent
+  section checkpoints, response hashes, retry diagnostics and structural reports.
+- Preparation/preview/export, incremental import, optional review, selective
+  correction/regeneration, source replacement and explicit prompt reconfiguration.
+- Generation-run provenance in immutable publications, cache verification
+  during rendering and recovery, legacy M2 compatibility.
+- M3 regression and real headless rendering tests; no new runtime dependencies
+  or automatic remote generation.
+
 ## 0.3.0
 
 - Persistent SQLite projects, courses, chapters, source ranges, tasks and catalog restoration.
