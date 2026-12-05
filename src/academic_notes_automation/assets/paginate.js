@@ -51,15 +51,23 @@
     const records = new Map();
     const indivisible = atoms + ",br,hr";
     const identity = "data-ana-structure";
+    // Each ordered-list parent is immutable during marking/verification.
+    // Cache its child indices instead of rescanning it for every item.
+    const listIndices = new WeakMap();
+    const listNumber = el => {
+        const parent = el.parentElement;
+        if (el.tagName !== "LI" || parent?.tagName !== "OL") return null;
+        if (!listIndices.has(parent))
+            listIndices.set(parent, new Map([...parent.children].map((child, i) => [child, i])));
+        return parent.start + listIndices.get(parent).get(el);
+    };
     const attributes = el => JSON.stringify([...el.attributes]
         .filter(a => ![identity, "data-block", "data-fragment", "dir"].includes(a.name)
             && !(el.tagName === "OL" && a.name === "start"))
         .map(a => [a.name, a.value]).sort((a, b) => a[0].localeCompare(b[0])));
     const mark = el => {
         const id = String(records.size + 1);
-        const parent = el.parentElement;
-        const number = el.tagName === "LI" && parent?.tagName === "OL"
-            ? parent.start + [...parent.children].indexOf(el) : null;
+        const number = listNumber(el);
         records.set(id, {tag: el.tagName, attrs: attributes(el),
             dir: el.getAttribute("dir"), resolved: getComputedStyle(el).direction,
             number, empty: false,
@@ -98,8 +106,7 @@
             if (!record || record.tag !== node.tagName || record.attrs !== attributes(node)
                 || (dir !== record.dir && !(record.dir === "auto" && dir === record.resolved)))
                 fail();
-            if (record.number !== null && (node.parentElement?.tagName !== "OL"
-                || node.parentElement.start + [...node.parentElement.children].indexOf(node) !== record.number))
+            if (record.number !== null && listNumber(node) !== record.number)
                 fail();
             const next = path + "/" + id;
             if (record.atomic !== null) {
@@ -330,7 +337,20 @@
         let start = 0;
         if (parts && parts.count > 1) {
             while (start < parts.count) {
-                let lo = start + 1, hi = parts.count, best = start;
+                // Bracket the page capacity with exponentially growing local
+                // probes. Do not repeatedly clone half of a huge remainder.
+                // Like the previous binary search, this uses prefix fit as
+                // the search predicate; final commit and coverage checks stay.
+                let best = start, span = 16;
+                let hi = Math.min(parts.count, start + span);
+                while (probe([parts.build(start, hi)])) {
+                    best = hi;
+                    if (hi === parts.count) break;
+                    span *= 2;
+                    hi = Math.min(parts.count, start + span);
+                }
+                let lo = best + 1;
+                if (best !== hi) hi--;
                 while (lo <= hi) {
                     const mid = Math.floor((lo + hi) / 2);
                     if (probe([parts.build(start, mid)])) {

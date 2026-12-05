@@ -2,6 +2,11 @@
 
 ## 0.5.0
 
+- Bound fragment-search probes with exponential bracketing and cache ordered
+  list indices without weakening semantic or geometric validation.
+- Add repeatable Windows stress/profiling tools, historical rerender acceptance
+  and storage failure regressions.
+
 - Validate semantic structure across fragments, including hard breaks and
   nested formatting. Independently reconcile exported HTML, content and
   CSS digests, embedded images, math counts and page references with the

@@ -202,3 +202,60 @@ They do not authenticate a coordinated rewrite of all trusted database and
 renderer provenance, prove arbitrary HTML safe, establish mathematical
 correctness, or independently prove pixel-level equivalence of PNG/PDF to
 Markdown. Preserve the trusted database and historical artifacts.
+
+## Performance and reliability
+
+The paginator brackets a fitting prefix with exponentially growing local
+probes, then binary-searches the bracket. This avoids repeatedly cloning a
+large fraction of the remaining document. Ordered-list parent indices are
+cached during the immutable marking and verification passes. The greedy
+prefix-fit assumption and all final geometry, atom and semantic checks
+remain in place; this is not a globally optimal pagination algorithm.
+
+Run the following from the development environment on Windows with Chrome:
+
+```powershell
+python tests/profile_m4.py --scale 4
+python tests/profile_m4.py --scale 8
+python tests/benchmark_m4.py runtime/benchmark-new --scale 4
+```
+
+Use fresh output directories. The synthetic fixture has 100 prose lines,
+table rows, code entries and list items per scale unit, with 200 math
+expressions per unit plus a display equation. The profiler excludes the
+local image and instruments the actual JS asset in memory. Its probe time
+includes diagnostic instrumentation. Compare only identical fixture and
+layout settings, preferably over repeated independent runs.
+
+Observed single-run results on Windows/Python 3.10.9:
+
+| Scale | Pagination before/after (s) | Probe nodes before/after | Pages |
+| --- | --- | --- | --- |
+| 4 | 16.833 / 6.857 | 375298 / 315667 | 39 |
+| 8 | 31.289 / 17.398 | 1067357 / 644452 | 78 |
+
+The full scale-4 CLI benchmark took 29.49 / 29.59 s before/after, with
+identical HTML and content digests and 40 pages. Sampled process-tree
+working set was 1291.0 / 1216.5 MiB. The scale-8 full run completed 78
+pages and 1601 math expressions in 101.67 s, with 1415.2 MiB sampled
+working set. A scale-2 sepia run at 900 x 1100 produced 25 pages in
+17.30 s with 997.1 MiB. These are observations, not performance promises
+or statistical evidence of an end-to-end speedup. Summed working sets may
+double-count shared memory and periodic sampling can miss transient peaks.
+The benchmark excludes setup and independent post-render inspection from
+the measured worker interval. No GPU or new monitoring dependency is needed.
+
+The storage tests inject ENOSPC after a partial manifest write, rename
+denial, and a real transaction rollback after directory rename. They use
+disposable synthetic data, not a physically full disk or hardware failure.
+Earlier interruption tests exercise browser closure and process exit at
+capture and publication boundaries. Retry and recovery must retain the
+previous verified revision and cached Markdown. This does not guarantee
+durability against arbitrary hardware failure or physical power loss.
+
+Use `tests/accept_historical_m4.py OLD_SYNTHETIC_DB NEW_DIRECTORY TASK_ID`
+with an installed interpreter to check a historical completed synthetic
+database. The harness copies the database and immutable publications,
+rejects selective recapture when engine provenance differs, performs full
+then selective rerender and verifies original hashes and generation history.
+Historical input sources and allowed image assets must remain available.
