@@ -38,6 +38,8 @@ def validate_png(path: Path) -> tuple[int, int]:
             raise ArtifactError("Invalid PNG signature")
         dimensions = None
         has_data = False
+        data_ended = False
+        has_palette = False
         decoder = zlib.decompressobj()
         decoded = 0
         stride = 0
@@ -47,6 +49,10 @@ def validate_png(path: Path) -> tuple[int, int]:
             if len(header) != 8:
                 raise ArtifactError("Truncated PNG")
             length, kind = struct.unpack(">I4s", header)
+            if not re.fullmatch(rb"[A-Za-z]{2}[A-Z][A-Za-z]", kind):
+                raise ArtifactError("Invalid PNG chunk type")
+            if kind[0] < 97 and kind not in {b"IHDR", b"PLTE", b"IDAT", b"IEND"}:
+                raise ArtifactError("Unsupported critical PNG chunk")
             if length > 128 * 1024 * 1024:
                 raise ArtifactError("Oversized PNG chunk")
             data = stream.read(length)
@@ -69,7 +75,15 @@ def validate_png(path: Path) -> tuple[int, int]:
                     raise ArtifactError("PNG exceeds the validation resource limit")
             elif kind == b"IHDR":
                 raise ArtifactError("Duplicate PNG header")
-            if kind == b"IDAT" and length:
+            if kind == b"PLTE":
+                if has_data or has_palette or not 0 < length <= 768 or length % 3:
+                    raise ArtifactError("Invalid PNG palette")
+                has_palette = True
+            if has_data and kind != b"IDAT":
+                data_ended = True
+            if kind == b"IDAT":
+                if data_ended:
+                    raise ArtifactError("Nonconsecutive PNG data chunks")
                 has_data = True
                 try:
                     pending = data
@@ -98,6 +112,8 @@ def write_durable(path: Path, text: str) -> None:
 
 
 def sync_file(path: Path) -> None:
+    if path.resolve() != path or not path.is_file():
+        raise ArtifactError("Missing or redirected artifact")
     with path.open("r+b") as stream:
         os.fsync(stream.fileno())
 
@@ -117,7 +133,8 @@ def digest_artifacts(directory: Path, names: tuple[str, ...]) -> dict[str, str]:
 
 
 def verify_publication(directory: Path, expected: dict[str, str],
-                       task_id: str, attempt: str) -> None:
+                       task_id: str, attempt: str, *,
+                       metadata: dict | None = None) -> None:
     if (not isinstance(expected, dict) or set(expected) != set(ALL_NAMES)
             or digest_artifacts(directory, ALL_NAMES) != expected):
         raise ArtifactError("Artifact digest mismatch")
@@ -126,4 +143,12 @@ def verify_publication(directory: Path, expected: dict[str, str],
             or manifest.get("attempt_id") != attempt or manifest.get("status") != "completed"
             or manifest.get("artifacts") != {name: expected[name] for name in NAMES}):
         raise ArtifactError("Invalid manifest identity or hashes")
-    validate_png(directory / "1.png")
+    if metadata is not None and any(manifest.get(key) != value
+                                    for key, value in metadata.items()):
+        raise ArtifactError("Manifest provenance mismatch")
+    config = manifest.get("render_config")
+    width, height = validate_png(directory / "1.png")
+    if (not isinstance(config, dict) or type(config.get("width")) is not int
+            or type(config.get("height")) is not int or config["width"] != width
+            or not 0 < config["height"] <= height):
+        raise ArtifactError("Manifest viewport does not match PNG")

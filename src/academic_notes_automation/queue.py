@@ -104,6 +104,17 @@ def text_hash(text: str) -> str:
     return sha256(text.encode("utf-8")).hexdigest()
 
 
+def validate_markdown(markdown: str) -> None:
+    if not isinstance(markdown, str) or not markdown.strip():
+        raise QueueError("Empty or invalid Markdown")
+    if "\x00" in markdown:
+        raise QueueError("Markdown must not contain NUL characters")
+    try:
+        markdown.encode("utf-8")
+    except UnicodeError as exc:
+        raise QueueError("Markdown must be valid UTF-8") from exc
+
+
 class Queue:
     def __init__(self, database: Path):
         self.database = database.resolve()
@@ -121,11 +132,13 @@ class Queue:
             }.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE queue_tasks ADD COLUMN {name} {definition}")
-            # Adopt content from the unreleased draft schema without regenerating it.
-            for row in db.execute("SELECT id,markdown FROM queue_tasks WHERE "
-                                  "markdown IS NOT NULL AND markdown_hash IS NULL"):
-                db.execute("UPDATE queue_tasks SET markdown_hash=? WHERE id=?",
-                           (text_hash(row["markdown"]), row["id"]))
+            # Only the schema migration may adopt draft content. Never silently
+            # regenerate a missing integrity hash on ordinary database reopen.
+            if "markdown_hash" not in columns:
+                for row in db.execute("SELECT id,markdown FROM queue_tasks WHERE "
+                                      "markdown IS NOT NULL AND markdown_hash IS NULL"):
+                    db.execute("UPDATE queue_tasks SET markdown_hash=? WHERE id=?",
+                               (text_hash(row["markdown"]), row["id"]))
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -311,6 +324,12 @@ class Queue:
 
     def reorder(self, course: str, chapter_ids: list[str]) -> None:
         with worker_lock(self.database), self.transaction() as db:
+            if not db.execute("SELECT 1 FROM courses WHERE id=?", (course,)).fetchone():
+                raise QueueError("Unknown course")
+            if db.execute("SELECT 1 FROM queue_tasks t JOIN chapters c ON c.id=t.chapter_id "
+                          "WHERE c.course_id=? AND t.status IN (?,?,?,?,?)",
+                          (course, *ACTIVE)).fetchone():
+                raise QueueError("Recover interrupted tasks before reordering")
             ids = {r[0] for r in db.execute("SELECT id FROM chapters WHERE course_id=?", (course,))}
             if set(chapter_ids) != ids or len(chapter_ids) != len(ids):
                 raise QueueError("Reorder must contain every course chapter exactly once")
@@ -376,8 +395,7 @@ class Queue:
                                (ident,))
 
     def supply(self, ident: str, markdown: str) -> None:
-        if not markdown.strip():
-            raise QueueError("Empty Markdown")
+        validate_markdown(markdown)
         with self.transaction() as db:
             row = db.execute("SELECT provider FROM queue_tasks WHERE id=?", (ident,)).fetchone()
             if row is None or row["provider"] != "manual":
@@ -485,7 +503,13 @@ class Queue:
                 expected = json.loads(publication["hashes"])
                 if expected != json.loads(task["artifacts"]):
                     raise QueueError("Publication reference mismatch")
-                verify_publication(final, expected, ident, publication["attempt"])
+                verify_publication(final, expected, ident, publication["attempt"], metadata={
+                    "chapter_id": task["chapter_id"],
+                    "sources": self.chapter(ident).references(),
+                    "provider": task["provider"],
+                    "prompt_version": task["prompt_version"],
+                    "revision": publication["revision"],
+                })
                 return True
         raise QueueError("Missing publication record")
 
@@ -524,20 +548,40 @@ class Queue:
     def _finish_publication(self, ident: str, attempt: str) -> None:
         """Publish a prepared directory, or reconcile it after a crash following rename."""
         with self.transaction() as db:
-            row = db.execute("SELECT t.status,t.attempt,p.root,p.hashes,p.status AS phase "
+            row = db.execute("SELECT t.status,t.attempt,t.markdown,t.markdown_hash,t.chapter_id,"
+                             "t.provider,t.prompt_version,t.render_config,t.revision,t.output_root,"
+                             "p.root,p.hashes,p.revision AS publication_revision,p.status AS phase "
                              "FROM queue_tasks t JOIN publications p ON p.task_id=t.id "
                              "WHERE t.id=? AND p.attempt=?", (ident, attempt)).fetchone()
             if (row is None or row["status"] != "Exporting" or row["attempt"] != attempt
                     or row["phase"] != "prepared"):
                 raise QueueError("Publication no longer eligible")
+            if row["revision"] != row["publication_revision"] or row["output_root"] != row["root"]:
+                raise QueueError("Publication revision or root does not match task")
             stage, final = publication_paths(Path(row["root"]), ident, attempt)
+            if not isinstance(row["hashes"], str):
+                raise QueueError("Prepared publication lacks artifact hashes")
             hashes = json.loads(row["hashes"])
+            validate_markdown(row["markdown"])
+            if (not isinstance(hashes, dict) or hashes.get("notes.md") != row["markdown_hash"]
+                    or text_hash(row["markdown"]) != row["markdown_hash"]):
+                raise QueueError("Prepared publication does not match cached Markdown")
+            chapter = self._chapter(db, ident)
+            metadata = {
+                "chapter_id": row["chapter_id"],
+                "chapter_number": chapter.number,
+                "sources": chapter.references(),
+                "provider": row["provider"],
+                "prompt_version": row["prompt_version"],
+                "render_config": render_settings(json.loads(row["render_config"])),
+                "revision": row["revision"],
+            }
             if final.exists():
                 if stage.exists():
                     raise QueueError("Publication destination already exists")
-                verify_publication(final, hashes, ident, attempt)
+                verify_publication(final, hashes, ident, attempt, metadata=metadata)
             else:
-                verify_publication(stage, hashes, ident, attempt)
+                verify_publication(stage, hashes, ident, attempt, metadata=metadata)
                 stage.rename(final)
             # If the process dies after rename and before COMMIT, the prepared record
             # still points to this exact immutable directory on the next launch.
@@ -559,10 +603,11 @@ class Queue:
                     return
                 self._advance(ident, "Preparing", "Generating")
                 markdown = task["manual"] if task["provider"] == "manual" else mock_generate(text)
-                html_from_markdown(markdown)
+                validate_markdown(markdown)
                 self._advance(ident, "Generating", "Validating", markdown=markdown,
                               markdown_hash=text_hash(markdown))
             else:
+                validate_markdown(markdown)
                 if task["markdown_hash"] != text_hash(markdown):
                     raise QueueError("Saved Markdown integrity check failed")
                 self._advance(ident, "Preparing", "Validating")

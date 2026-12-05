@@ -26,7 +26,9 @@ changed content must not silently replace the stored hash. Catalog restoration
 uses the M1 Document, SourceRange and Chapter classes. An exact repeated
 enqueue returns the existing task ID; differing settings or sources for an
 existing chapter number are rejected. Reordering requires every chapter ID
-in the course exactly once and preserves chapter identity.
+in the course exactly once and preserves chapter identity. Recover interrupted
+tasks before reordering their course; previously published manifests retain
+their original chapter numbers as historical provenance.
 
 ## State machine
 
@@ -70,14 +72,17 @@ automatically. Do not delete the lock file during use. SQLite transactions
 serialize state updates from control clients.
 
 1. Extract the selected source ranges and check source hashes.
-2. Generate or import nonempty Markdown; commit text and SHA-256 before rendering.
+2. Generate or import nonempty UTF-8 Markdown without NUL characters;
+   commit text and SHA-256 before rendering. Reopening an existing database
+   does not silently regenerate a missing cache hash.
 3. Register a staging publication attempt and enter Rendering.
 4. Write Markdown/HTML and render PNG inside a unique .partial-TASK-ATTEMPT
    directory. Validate PNG and compute SHA-256 for each artifact.
 5. Write manifest.json with task/attempt/chapter identity, sources, provider,
    prompt version, rendering configuration and relative artifact hashes.
 6. Commit the prepared publication and Exporting state with all four hashes.
-7. Validate the prepared artifacts, rename the directory to TASK-ATTEMPT
+7. Validate the prepared artifacts, including cached Markdown, task/revision,
+   source provenance, rendering configuration and PNG viewport; rename the directory to TASK-ATTEMPT
    on the same filesystem, then commit the Completed state and references.
 
 On run or explicit recover, interrupted active tasks without a prepared
@@ -148,9 +153,11 @@ extracted text under a heading, and manual input is explicitly supplied.
 ## Verification
 
 Run the full suite with python -m pytest and python -m ruff check .
-Tests cover persistent catalog restoration, state transitions and controls,
-process-level worker exclusion and abrupt process exit, publication recovery
-before/after rename, malformed PNG and artifact tampering, retry and rerender,
+Tests cover persistent catalog restoration, state transitions and cross-process
+controls during generation/rendering, process-level worker exclusion and abrupt
+process exit during generation/rendering and before/after rename and commit,
+inconsistent publication records, missing Markdown hashes, malformed PNG
+and artifact tampering, retry and rerender,
 CLI subprocess commands, and actual two-chapter headless rendering with PDF,
 TXT and Markdown. Use synthetic fixtures only. The test suite also retains
 the original M0/M1 coverage.

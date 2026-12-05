@@ -392,6 +392,168 @@ def test_actual_process_crash_during_render(local_queue, tmp_path, fake_renderer
     assert stage.exists()
 
 
+def test_actual_process_crash_during_generation(local_queue, tmp_path, fake_renderer):
+    q = local_queue
+    ident = enqueue(q, tmp_path, 1)
+    code = (
+        "import os,sys; from pathlib import Path; "
+        "from academic_notes_automation import queue; "
+        "queue.mock_generate=lambda *a,**kw: os._exit(25); "
+        "queue.Queue(Path(sys.argv[1])).run()"
+    )
+    result = run_child(code, str(q.database))
+    assert result.returncode == 25, result.stderr
+    task = q.get(ident)
+    assert task["status"] == "Generating" and task["markdown"] is None
+    assert q.publications(ident) == []
+    reopened = Queue(q.database)
+    assert reopened.run() == [ident]
+    assert reopened.verify(ident)
+    assert len(fake_renderer) == 1
+    assert sum(e["new"] == "Generating" for e in reopened.history(ident)) == 2
+    assert len(reopened.publications(ident)) == 1
+
+
+@pytest.mark.parametrize("phase", ["before_rename", "after_rename", "after_commit"])
+def test_actual_process_crash_at_publication_boundary(local_queue, tmp_path, phase):
+    q = local_queue
+    ident = enqueue(q, tmp_path, 1)
+    code = """
+import os
+import runpy
+import sys
+from pathlib import Path
+from academic_notes_automation import queue
+
+make_png = runpy.run_path(sys.argv[3])["make_png"]
+queue.render_png = lambda html, path, channel, *, width, height: make_png(path, width, height)
+q = queue.Queue(Path(sys.argv[1]))
+phase = sys.argv[2]
+finish = q._finish_publication
+move = q._move
+
+def crash_finish(ident, attempt):
+    if phase == "before_rename":
+        os._exit(24)
+    finish(ident, attempt)
+    if phase == "after_commit":
+        os._exit(24)
+
+def crash_move(db, ident, target, reason, expected=None):
+    move(db, ident, target, reason, expected)
+    if target == "Completed" and phase == "after_rename":
+        os._exit(24)
+
+q._finish_publication = crash_finish
+q._move = crash_move
+q.run()
+"""
+    result = run_child(code, str(q.database), phase, str(Path(__file__).resolve()))
+    assert result.returncode == 24, result.stderr
+    reopened = Queue(q.database)
+    task = reopened.get(ident)
+    publication, = reopened.publications(ident)
+    stage, final = publication_paths(Path(publication["root"]), ident, publication["attempt"])
+    assert final.exists() == (phase != "before_rename")
+    assert stage.exists() == (phase == "before_rename")
+    if phase == "after_commit":
+        assert task["status"] == "Completed"
+        assert reopened.run() == []
+    else:
+        assert task["status"] == "Exporting"
+        assert publication["status"] == "prepared"
+        with pytest.raises(QueueError, match="Recover interrupted"):
+            reopened.reorder("ml", [task["chapter_id"]])
+        assert reopened.run() == [ident]
+    assert reopened.get(ident)["output_dir"] == str(final)
+    assert reopened.verify(ident)
+    assert reopened.check_integrity()
+    assert reopened.run() == []
+    assert len(reopened.publications(ident)) == 1
+    assert sum(e["new"] == "Completed" for e in reopened.history(ident)) == 1
+
+
+@pytest.mark.parametrize("phase", ["generation", "rendering"])
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+def test_cross_process_control_at_active_checkpoint(local_queue, tmp_path, fake_renderer,
+                                                    monkeypatch, phase, action):
+    q = local_queue
+    ident = enqueue(q, tmp_path, 1)
+    function = "mock_generate" if phase == "generation" else "render_png"
+    original = getattr(queue_module, function)
+    expected_state = "Generating" if phase == "generation" else "Rendering"
+
+    def interrupt(*args, **kwargs):
+        assert status(q, ident) == expected_state
+        code = ("import sys; from pathlib import Path; "
+                "from academic_notes_automation.queue import Queue; "
+                "Queue(Path(sys.argv[1])).control(sys.argv[2],sys.argv[3])")
+        result = run_child(code, str(q.database), ident, action)
+        assert result.returncode == 0, result.stderr
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(queue_module, function, interrupt)
+    assert q.run() == [ident]
+    assert status(q, ident) == ("Paused" if action == "pause" else "Cancelled")
+    assert q.get(ident)["output_dir"] is None
+    assert q.get(ident)["error"] is None
+    assert bool(q.get(ident)["markdown"]) == (phase == "rendering")
+    monkeypatch.setattr(queue_module, function, original)
+    q.control(ident, "resume" if action == "pause" else "restart")
+    assert q.run() == [ident]
+    assert q.verify(ident)
+
+
+@pytest.mark.parametrize("inconsistency", [
+    "missing_hashes", "provenance", "markdown", "cached_text", "revision", "root",
+])
+def test_recovery_rejects_inconsistent_prepared_record(local_queue, tmp_path, fake_renderer,
+                                                      monkeypatch, inconsistency):
+    from academic_notes_automation.documents import file_hash
+
+    q = local_queue
+    ident = enqueue(q, tmp_path, 1)
+
+    def crash(_ident, _attempt):
+        raise SimulatedCrash
+
+    monkeypatch.setattr(q, "_finish_publication", crash)
+    with pytest.raises(SimulatedCrash):
+        q.run()
+    task = q.get(ident)
+    attempt = task["attempt"]
+    stage, final = publication_paths(Path(task["output_root"]), ident, attempt)
+    with q.transaction() as db:
+        if inconsistency == "missing_hashes":
+            db.execute("UPDATE publications SET hashes=NULL WHERE attempt=?", (attempt,))
+        elif inconsistency == "markdown":
+            db.execute("UPDATE queue_tasks SET markdown_hash=? WHERE id=?", ("0" * 64, ident))
+        elif inconsistency == "cached_text":
+            db.execute("UPDATE queue_tasks SET markdown='modified' WHERE id=?", (ident,))
+        elif inconsistency == "revision":
+            db.execute("UPDATE publications SET revision=revision+1 WHERE attempt=?", (attempt,))
+        elif inconsistency == "root":
+            db.execute("UPDATE publications SET root=? WHERE attempt=?",
+                       (str(tmp_path / "wrong-root"), attempt))
+        else:
+            path = stage / "manifest.json"
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest["chapter_id"] = "wrong-chapter"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            hashes = json.loads(
+                db.execute("SELECT hashes FROM publications WHERE attempt=?",
+                           (attempt,)).fetchone()[0])
+            hashes["manifest.json"] = file_hash(path)
+            db.execute("UPDATE publications SET hashes=? WHERE attempt=?",
+                       (json.dumps(hashes), attempt))
+    reopened = Queue(q.database)
+    assert reopened.run() == [ident]
+    assert status(reopened, ident) == "Failed"
+    assert reopened.get(ident)["error"] == "ArtifactRecoveryError"
+    assert stage.exists() and not final.exists()
+    assert reopened.publications(ident)[0]["status"] == "abandoned"
+
+
 def test_publication_collision_and_tamper(local_queue, tmp_path, fake_renderer, monkeypatch):
     q = local_queue
     ident = enqueue(q, tmp_path, 1)
@@ -445,6 +607,21 @@ def test_png_validation(tmp_path, corruption):
         validate_png(path)
 
 
+@pytest.mark.parametrize("kind", [b"ABCD", b"abca", b"PLTE", b"tEXt"])
+def test_png_rejects_invalid_chunk_order_or_type(tmp_path, kind):
+    path = tmp_path / "image.png"
+    make_png(path)
+    original = path.read_bytes()
+    header = original[:33]
+    stream = zlib.compress((b"\x00" + b"\x88\x99\xaa" * 320) * 320)
+    midpoint = len(stream) // 2
+    path.write_bytes(header + png_chunk(b"IDAT", stream[:midpoint])
+                     + png_chunk(kind, b"abc") + png_chunk(b"IDAT", stream[midpoint:])
+                     + png_chunk(b"IEND", b""))
+    with pytest.raises(ArtifactError):
+        validate_png(path)
+
+
 def test_path_and_render_setting_validation(tmp_path):
     with pytest.raises(ArtifactError):
         publication_paths(tmp_path, "../bad", "a" * 32)
@@ -468,6 +645,48 @@ def test_saved_markdown_hash_detects_corruption(local_queue, tmp_path, fake_rend
     assert q.get(ident)["output_dir"] == first["output_dir"]
     assert q.verify(ident)
 
+
+def test_reopen_does_not_repair_missing_markdown_hash(local_queue, tmp_path, fake_renderer):
+    q = local_queue
+    ident = enqueue(q, tmp_path, 1)
+    q.run()
+    original = q.get(ident)["output_dir"]
+    q.control(ident, "rerender")
+    with q.transaction() as db:
+        db.execute("UPDATE queue_tasks SET markdown='modified', markdown_hash=NULL WHERE id=?",
+                   (ident,))
+    reopened = Queue(q.database)
+    assert reopened.get(ident)["markdown_hash"] is None
+    assert reopened.run() == [ident]
+    assert status(reopened, ident) == "Failed"
+    assert reopened.get(ident)["output_dir"] == original
+    assert reopened.verify(ident)
+    assert len(fake_renderer) == 1
+
+
+def test_published_manifest_survives_chapter_reorder(local_queue, tmp_path, fake_renderer):
+    q = local_queue
+    first = enqueue(q, tmp_path, 1)
+    second = enqueue(q, tmp_path, 2)
+    assert q.run() == [first, second]
+    old_dir = Path(q.get(first)["output_dir"])
+    old_manifest = (old_dir / "manifest.json").read_bytes()
+    q.reorder("ml", [q.get(second)["chapter_id"], q.get(first)["chapter_id"]])
+    assert q.get(first)["number"] == 2
+    assert q.verify(first) and q.verify(second)
+    assert q.run() == []
+    assert (old_dir / "manifest.json").read_bytes() == old_manifest
+
+
+@pytest.mark.parametrize("invalid", ["\x00", "# Invalid\x00text", "\ud800", None])
+def test_manual_markdown_rejects_invalid_input(local_queue, tmp_path, invalid):
+    q = local_queue
+    ident = enqueue(q, tmp_path, 1, provider="manual")
+    q.run()
+    with pytest.raises(QueueError):
+        q.supply(ident, invalid)
+    assert status(q, ident) == "Awaiting User"
+    assert q.get(ident)["manual"] is None
 
 def test_pause_resume_before_render_returns(local_queue, tmp_path, fake_renderer, monkeypatch):
     q = local_queue

@@ -9,6 +9,9 @@
 - Durable Markdown cache, configurable viewport and padding, immutable output
   revisions, PNG validation, SHA-256 manifests and integrity checks.
 - Queue CLI and synthetic regression, subprocess crash and real rendering tests.
+- Hardened recovery validation against inconsistent publication records and
+  missing cache hashes; added actual process exits at publication boundaries
+  and cross-process control regression tests.
 
 ## 0.2.0
 
