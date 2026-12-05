@@ -88,8 +88,9 @@ Unknown settings and invalid types/bounds are rejected. Context range is
 4096–1000000 bytes, reserve 256–500000 bytes and smaller than context, timeout
 1–600 seconds, automatic attempts 1–5. Strings are UTF-8 and must not contain
 NUL. Text language, mathematical explanations, exam emphasis and formatting
-are prompt instructions only; actual mathematical typesetting and improved
-bidirectional layout belong to M4.
+are prompt instructions only. The optional M4 academic rendering preset
+provides mathematical typesetting and bidirectional layout independently
+of generation (see [rendering guide](rendering.md)).
 
 ## Source assembly and context
 
@@ -270,5 +271,6 @@ worker exclusion, cache reuse, old publication preservation, and actual
 headless Chrome/Chromium multi-chapter output. The M2 filesystem and SQLite
 limitations still apply. The schema is not encrypted or authenticated against
 an adversary who can modify the database and all stored hashes. No current
-LLM quality evaluation, service token counting, OCR, PDF export, advanced
-math rendering, semantic pagination or desktop GUI is claimed in M3.
+LLM quality evaluation, service token counting, OCR or desktop GUI is
+claimed. PDF export, advanced math rendering and semantic pagination
+are available via the M4 academic preset.

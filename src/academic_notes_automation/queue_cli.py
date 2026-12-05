@@ -10,16 +10,31 @@ from .documents import chapter_from_paths
 from .providers import provider_for
 from .queue import Queue
 from .queue_lock import WorkerBusyError
+from .render_config import ACADEMIC, LEGACY, THEMES, settings
 
 
 def _render_options(parser: argparse.ArgumentParser) -> None:
     for name in ("width", "height", "padding"):
         parser.add_argument("--" + name, type=int)
+    parser.add_argument("--preset", choices=("academic",))
+    parser.add_argument("--theme", choices=tuple(THEMES))
+    parser.add_argument("--format", choices=("png", "pdf", "both"))
+    parser.add_argument("--font", choices=("system", "serif"))
+    parser.add_argument("--font-size", type=int)
+    parser.add_argument("--code-size", type=int)
+    parser.add_argument("--line-height", type=float)
+    parser.add_argument("--math-scale", type=float)
+    parser.add_argument("--background")
+    parser.add_argument("--asset-root", type=Path)
+    parser.add_argument("--segmentation", choices=("semantic", "section"))
 
 
-def _render_config(args: argparse.Namespace) -> dict[str, int]:
-    return {key: value for key in ("width", "height", "padding")
-            if (value := getattr(args, key, None)) is not None}
+def _render_config(args: argparse.Namespace) -> dict:
+    config = {key: value for key in ACADEMIC
+              if (value := getattr(args, key, None)) is not None}
+    if "asset_root" in config:
+        config["asset_root"] = str(config["asset_root"].resolve())
+    return config
 
 
 def _prompt_options(parser: argparse.ArgumentParser) -> None:
@@ -74,6 +89,12 @@ def _parser() -> argparse.ArgumentParser:
     rerender = commands.add_parser("rerender")
     rerender.add_argument("id")
     _render_options(rerender)
+    rerender.add_argument("--selected-pages", nargs="+", type=int)
+    commands.add_parser("render-presets")
+    render_preview = commands.add_parser("render-preview")
+    _render_options(render_preview)
+    diagnostics = commands.add_parser("layout")
+    diagnostics.add_argument("id")
     supply = commands.add_parser("supply")
     supply.add_argument("id")
     supply.add_argument("markdown", type=Path)
@@ -136,6 +157,19 @@ def _show_task(queue: Queue, ident: str) -> dict:
 
 def _execute(queue: Queue, args: argparse.Namespace) -> tuple[object, int]:
     command = args.command
+    if command == "render-presets":
+        return {"legacy": LEGACY, "academic": ACADEMIC, "themes": list(THEMES)}, 0
+    if command == "render-preview":
+        return settings({"preset": "academic"} | _render_config(args)), 0
+    if command == "layout":
+        task = queue.get(args.id)
+        if not task["output_dir"]:
+            return {"status": task["status"], "error": task["error"], "layout": None}, 0
+        queue.verify(args.id)
+        manifest = json.loads((Path(task["output_dir"]) / "manifest.json").read_text(
+            encoding="utf-8"))
+        return {"status": task["status"], "error": task["error"],
+                "render_config": manifest["render_config"], "layout": manifest.get("layout")}, 0
     if command == "add":
         chapter = chapter_from_paths(args.sources, args.pages, number=args.number,
                                      title=args.title)

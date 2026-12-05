@@ -1,6 +1,6 @@
 # Academic Notes Automation (ANA)
 
-Local-first academic notes workflow for Python 3.10+ and Windows. Version 0.4.0 adds versioned generation, section planning, assisted import and structural validation to the persistent chapter queue. Independent of ChatGPT Notes Capture.
+Local-first academic notes workflow for Python 3.10+ and Windows. Version 0.5.0 adds offline academic rendering, mathematical typesetting, bidirectional layout, semantic pagination and PNG/PDF export. Independent of ChatGPT Notes Capture.
 
 ## Setup
 
@@ -27,8 +27,8 @@ ignored `inputs/` directory, or outside the repository.
 
     ana queue project-add university "University"
     ana queue course-add ml university "Machine Learning"
-    ana queue add inputs/lecture.pdf inputs/supplement.txt --pages 1:3 --pages all --project university --course ml --number 1 --template academic --channel chrome
-    ana queue add inputs/lecture.pdf --pages 4:6 --project university --course ml --number 2 --template academic --provider manual --channel chrome
+    ana queue add inputs/lecture.pdf inputs/supplement.txt --pages 1:3 --pages all --project university --course ml --number 1 --template academic --preset academic --channel chrome
+    ana queue add inputs/lecture.pdf --pages 4:6 --project university --course ml --number 2 --template academic --provider manual --preset academic --channel chrome
     ana queue list
     ana queue run
     ana queue verify TASK_ID
@@ -62,8 +62,30 @@ Repeat for each outstanding section. No data is sent automatically. Use
 Use `review-content` and `approve` when review is required. The mock provider
 is a deterministic test fixture, not an LLM or a summarizer.
 
-To change image dimensions without regenerating Markdown, use
-`ana queue rerender TASK_ID --width 1200 --height 1400` and run again.
+## Academic rendering (M4)
+
+Select `--preset academic` on add or rerender. The preset defaults to 1100 x
+1350 CSS pixels, 24 px padding, light theme, semantic pagination and both PNG
+and PDF. The legacy full-page PNG path remains the default without a preset.
+Existing tasks can be upgraded without generating content again.
+
+    ana queue render-presets
+    ana queue render-preview --theme sepia --width 1100 --height 1350
+    ana queue rerender TASK_ID --preset academic --theme sepia --format both
+    ana queue run
+    ana queue layout TASK_ID
+    ana queue verify TASK_ID
+    ana queue rerender TASK_ID --selected-pages 2
+    ana queue run
+
+The last command sequence requires an existing verified academic publication
+with page 2 and unchanged layout settings. It recaptures only that PNG page
+while preserving the complete chapter and previous publication. Use a full
+rerender for changed dimensions, theme, format or content. All rendering
+uses local assets, no CDN. Use `--asset-root inputs/figures` to explicitly
+allow relative PNG/JPEG image references. See [rendering guide](docs/rendering.md)
+for supported math, layout rules, limitations and diagnostics.
+
 See the [generation guide](docs/generation.md) and [queue guide](docs/queue.md)
 for all operations, settings, validation and recovery semantics.
 
@@ -77,6 +99,6 @@ private; SQLite is not encrypted. No remote generation is performed.
     .venv\Scripts\python.exe -m ruff check .
 
 See [architecture](docs/architecture.md), [queue guide](docs/queue.md) and
-[roadmap](ROADMAP.md). M3 uses full-page screenshots; semantic pagination,
-math rendering and desktop UI remain future milestones. Automatic remote/local
+[roadmap](ROADMAP.md). The academic preset provides paginated output; the
+desktop UI remains a future milestone. Automatic remote/local
 LLM providers are not included and require separate authorization or evaluation.

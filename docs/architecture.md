@@ -12,7 +12,7 @@ The minimal vertical slice extracts PDF text with PyMuPDF, obtains deterministic
 
 ## Tradeoffs
 
-SQLite is bundled with Python; transactions provide persistent checkpoints. PyMuPDF detects empty text, but does not perform OCR. Playwright permits independent browser rendering without foreground tab access; installed Chrome or bundled Chromium can be used. M3 uses no GUI or GPU inference. Math typesetting and semantic page bounds are deferred. Large documents may yield very tall screenshots; use bounded chapters.
+SQLite is bundled with Python; transactions provide persistent checkpoints. PyMuPDF detects empty text, but does not perform OCR. Playwright permits independent browser rendering without foreground tab access; installed Chrome or bundled Chromium can be used. M4 uses no GUI or GPU inference. The academic preset measures and paginates actual DOM content; legacy full-page rendering retains its original behavior.
 
 ## Acceptance
 
@@ -65,3 +65,25 @@ reuse the same validated Markdown and generation run.
 The M3 path is explicitly selected with a template; existing M2 tasks and
 legacy CLI calls keep their original behavior. See [generation internals and
 operations](generation.md) for the schema, provider limits and privacy contract.
+
+## M4 academic rendering
+
+`render_config.py` validates the versioned preset and independent typography,
+theme, dimensions, image root, output format and segmentation settings.
+`render_markup.py` builds safe structured HTML using MarkdownIt and Pygments,
+embeds authorized local raster images and bundles KaTeX fonts as data URLs.
+`advanced_render.py` launches one isolated headless Chromium session, renders
+math using local KaTeX with trust disabled, waits for fonts/images, and
+executes `assets/paginate.js`. The latter measures real layout, preserves
+indivisible math/figures, splits oversized blocks at supported boundaries,
+and verifies fragment order, text and atomic-element coverage and geometry.
+The exported HTML is static and self-contained, not executable application code.
+
+Capture produces numbered PNGs, a PDF or both. The existing queue stages the
+entire set in an attempt-specific directory; the manifest adds layout,
+engine hashes, font sample and page metadata. Dynamic artifact verification
+checks filenames, hashes, PNG dimensions, PDF count/geometry and page-block
+sequence during normal publication and recovery. No provider is needed when
+rerendering intact cached Markdown. Selected-page recapture requires the
+same complete measured layout and static HTML as a verified previous output.
+See [rendering internals and CLI](rendering.md).

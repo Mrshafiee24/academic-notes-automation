@@ -90,6 +90,13 @@ def create_run(db: sqlite3.Connection, task_id: str, snapshot: dict) -> str:
                (run, task_id, payload, digest(payload), review))
     db.execute("INSERT INTO generation_current VALUES(?,?) ON CONFLICT(task_id) "
                "DO UPDATE SET run_id=excluded.run_id", (task_id, run))
+    # Page selection belongs to the old canonical content, never a new generation.
+    config = json.loads(db.execute("SELECT render_config FROM queue_tasks WHERE id=?",
+                                   (task_id,)).fetchone()[0])
+    if config.get("selected_pages"):
+        config["selected_pages"] = []
+        db.execute("UPDATE queue_tasks SET render_config=? WHERE id=?",
+                   (canonical(config), task_id))
     return run
 
 

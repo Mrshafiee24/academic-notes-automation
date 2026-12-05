@@ -12,11 +12,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import generation
+from .advanced_render import render_advanced
 from .documents import Chapter, Document, DocumentCatalog, SourceRange, file_hash, inspect_document
 from .foundation import html_from_markdown, mock_generate, render_png
 from .prompts import effective_settings
 from .queue_artifacts import (
-    ALL_NAMES,
     NAMES,
     digest_artifacts,
     publication_paths,
@@ -26,6 +26,7 @@ from .queue_artifacts import (
     write_durable,
 )
 from .queue_lock import worker_lock
+from .render_config import RenderError, settings
 
 LOG = logging.getLogger(__name__)
 ACTIVE = ("Preparing", "Generating", "Validating", "Rendering", "Exporting")
@@ -90,16 +91,11 @@ class QueueError(ValueError):
 DEFAULT_RENDER = {"width": 1100, "height": 1350, "padding": 24}
 
 
-def render_settings(values: dict | None = None) -> dict[str, int]:
-    if values is not None and not isinstance(values, dict):
-        raise QueueError("Rendering configuration must be an object")
-    config = DEFAULT_RENDER | (values or {})
-    if set(config) != set(DEFAULT_RENDER) or any(type(v) is not int for v in config.values()):
-        raise QueueError("Invalid rendering settings")
-    if not (320 <= config["width"] <= 4000 and 320 <= config["height"] <= 6000
-            and 0 <= config["padding"] <= min(config["width"], config["height"]) // 4):
-        raise QueueError("Rendering dimensions or padding outside supported bounds")
-    return config
+def render_settings(values: dict | None = None) -> dict:
+    try:
+        return settings(values)
+    except RenderError as exc:
+        raise QueueError(str(exc)) from exc
 
 
 def text_hash(text: str) -> str:
@@ -239,6 +235,8 @@ class Queue:
         if prompt_config is not None and not isinstance(prompt_config, dict):
             raise QueueError("Prompt configuration must be an object")
         config = json.dumps(render_settings(render_config), sort_keys=True)
+        if json.loads(config).get("selected_pages"):
+            raise QueueError("Selected pages require rerender of an existing publication")
         settings = effective_settings(prompt_config) if template is not None else prompt_config or {}
         prompt = json.dumps(settings, sort_keys=True, allow_nan=False)
         root = output.resolve()
@@ -391,9 +389,18 @@ class Queue:
             if render_config is not None:
                 if action != "rerender":
                     raise QueueError("Rendering settings require rerender")
-                merged = render_settings(json.loads(row["render_config"]) | render_config)
+                previous = json.loads(row["render_config"])
+                if "selected_pages" in previous:
+                    previous["selected_pages"] = []
+                merged = render_settings(previous | render_config)
                 db.execute("UPDATE queue_tasks SET render_config=? WHERE id=?",
                            (json.dumps(merged, sort_keys=True), ident))
+            elif action in {"restart", "rerender"}:
+                previous = json.loads(row["render_config"])
+                if previous.get("selected_pages"):
+                    previous["selected_pages"] = []
+                    db.execute("UPDATE queue_tasks SET render_config=? WHERE id=?",
+                               (json.dumps(previous, sort_keys=True), ident))
             self._move(db, ident, targets[action], action)
             if action == "retry":
                 db.execute("UPDATE queue_tasks SET retries=retries+1,error=NULL WHERE id=?",
@@ -519,7 +526,7 @@ class Queue:
             _, final = publication_paths(Path(publication["root"]), ident, publication["attempt"])
             if str(final) == task["output_dir"]:
                 expected = json.loads(publication["hashes"])
-                if (not isinstance(expected, dict) or set(expected) != set(ALL_NAMES)
+                if (not isinstance(expected, dict)
                         or expected != json.loads(task["artifacts"])):
                     raise QueueError("Publication reference mismatch")
                 metadata = {
@@ -665,7 +672,6 @@ class Queue:
                 self._advance(ident, "Preparing", "Validating")
             config = render_settings(json.loads(task["render_config"]))
             provenance = self.generation.metadata(ident, text_hash(markdown)) if run else None
-            html = html_from_markdown(markdown, padding=config["padding"])
             root = Path(task["output_root"])
             attempt = self._begin_attempt(ident, task)
             staging, destination = publication_paths(root, ident, attempt)
@@ -674,14 +680,25 @@ class Queue:
                 raise QueueError("Publication destination already exists")
             staging.mkdir()
             write_durable(staging / "notes.md", markdown)
-            write_durable(staging / "notes.html", html)
-            render_png(html, staging / "1.png", task["channel"],
-                       width=config["width"], height=config["height"])
-            sync_file(staging / "1.png")
-            width, height = validate_png(staging / "1.png")
-            if width != config["width"] or height < config["height"]:
-                raise QueueError("Unexpected PNG dimensions")
-            hashes = digest_artifacts(staging, NAMES)
+            layout = None
+            if config.get("preset") == "academic":
+                previous = None
+                if config["selected_pages"]:
+                    self.verify(ident)
+                    previous = Path(task["output_dir"])
+                names, layout = render_advanced(markdown, staging, config, task["channel"],
+                                                previous=previous)
+            else:
+                html = html_from_markdown(markdown, padding=config["padding"])
+                write_durable(staging / "notes.html", html)
+                render_png(html, staging / "1.png", task["channel"],
+                           width=config["width"], height=config["height"])
+                sync_file(staging / "1.png")
+                width, height = validate_png(staging / "1.png")
+                if width != config["width"] or height < config["height"]:
+                    raise QueueError("Unexpected PNG dimensions")
+                names = NAMES
+            hashes = digest_artifacts(staging, names)
             manifest = {
                 "task_id": ident, "attempt_id": attempt, "chapter_id": chapter.id,
                 "chapter_number": chapter.number, "sources": chapter.references(),
@@ -690,8 +707,10 @@ class Queue:
                 "status": "completed", "artifacts": hashes}
             if run is not None:
                 manifest["generation"] = provenance
+            if layout is not None:
+                manifest["layout"] = layout
             write_durable(staging / "manifest.json", json.dumps(manifest, indent=2))
-            hashes = digest_artifacts(staging, ALL_NAMES)
+            hashes = digest_artifacts(staging, (*names, "manifest.json"))
             self._prepare_publication(ident, attempt, hashes)
             self._finish_publication(ident, attempt)
         except Exception as exc:
@@ -699,4 +718,5 @@ class Queue:
             # A database failure after rename must leave the prepared record recoverable.
             if isinstance(exc, sqlite3.Error) and self.get(ident)["status"] == "Exporting":
                 raise
-            self._fail(ident, type(exc).__name__)
+            self._fail(ident, ("RenderError: " + str(exc)) if isinstance(exc, RenderError)
+                       else type(exc).__name__)

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+- Opt-in academic rendering preset with offline KaTeX, mixed-direction
+  typography, highlighted code and explicitly authorized local raster assets.
+- DOM-measured pagination with safe block fragmentation, coverage and
+  overflow diagnostics; static self-contained HTML and numbered PNG/PDF exports.
+- Versioned rendering settings, themes, format selection and selective page
+  recapture without regenerating validated Markdown.
+- Dynamic manifest/PNG/PDF verification integrated with recoverable
+  publication and historical artifacts; legacy rendering compatibility.
+- Pygments dependency and bundled KaTeX 0.16.22 assets with license.
+
 ## 0.4.0
 
 - Opt-in versioned generation with immutable academic/custom prompt snapshots.

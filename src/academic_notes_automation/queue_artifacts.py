@@ -7,7 +7,10 @@ import struct
 import zlib
 from pathlib import Path
 
+import pymupdf
+
 from .documents import file_hash
+from .render_config import settings
 
 NAMES = ("notes.md", "notes.html", "1.png")
 ALL_NAMES = (*NAMES, "manifest.json")
@@ -123,7 +126,7 @@ def digest_artifacts(directory: Path, names: tuple[str, ...]) -> dict[str, str]:
         raise ArtifactError("Invalid artifact directory")
     result = {}
     for name in names:
-        if name not in ALL_NAMES:
+        if name not in (*ALL_NAMES, "notes.pdf") and not re.fullmatch(r"[1-9][0-9]{0,2}\.png", name):
             raise ArtifactError("Unexpected artifact name")
         path = directory / name
         if path.resolve() != path or not path.is_file() or path.stat().st_size == 0:
@@ -135,20 +138,96 @@ def digest_artifacts(directory: Path, names: tuple[str, ...]) -> dict[str, str]:
 def verify_publication(directory: Path, expected: dict[str, str],
                        task_id: str, attempt: str, *,
                        metadata: dict | None = None) -> None:
-    if (not isinstance(expected, dict) or set(expected) != set(ALL_NAMES)
-            or digest_artifacts(directory, ALL_NAMES) != expected):
+    if (not isinstance(expected, dict) or not {"notes.md", "notes.html", "manifest.json"} <= set(expected)
+            or len(expected) > 504
+            or digest_artifacts(directory, tuple(expected)) != expected):
         raise ArtifactError("Artifact digest mismatch")
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     if (not isinstance(manifest, dict) or manifest.get("task_id") != task_id
             or manifest.get("attempt_id") != attempt or manifest.get("status") != "completed"
-            or manifest.get("artifacts") != {name: expected[name] for name in NAMES}):
+            or manifest.get("artifacts") != {name: digest for name, digest in expected.items()
+                                             if name != "manifest.json"}):
         raise ArtifactError("Invalid manifest identity or hashes")
     if metadata is not None and any(manifest.get(key) != value
                                     for key, value in metadata.items()):
         raise ArtifactError("Manifest provenance mismatch")
     config = manifest.get("render_config")
+    if isinstance(config, dict) and config.get("preset") == "academic":
+        verify_layout(directory, expected, manifest)
+        return
+    if set(expected) != set(ALL_NAMES) or manifest.get("layout") is not None:
+        raise ArtifactError("Unexpected legacy artifact set")
     width, height = validate_png(directory / "1.png")
     if (not isinstance(config, dict) or type(config.get("width")) is not int
             or type(config.get("height")) is not int or config["width"] != width
             or not 0 < config["height"] <= height):
         raise ArtifactError("Manifest viewport does not match PNG")
+
+
+def verify_layout(directory: Path, expected: dict[str, str], manifest: dict) -> None:
+    config = settings(manifest["render_config"])
+    layout = manifest.get("layout")
+    if not isinstance(layout, dict) or layout.get("schema") != 1 or layout.get("coverage") != "verified":
+        raise ArtifactError("Invalid layout metadata")
+    if (not isinstance(layout.get("content_sha256"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", layout["content_sha256"])
+            or type(layout.get("math_count")) is not int or layout["math_count"] < 0
+            or not isinstance(layout.get("warnings"), list)
+            or not isinstance(layout.get("images"), list)):
+        raise ArtifactError("Invalid layout provenance")
+    pages = layout.get("pages")
+    if not isinstance(pages, list) or not 1 <= len(pages) <= 500:
+        raise ArtifactError("Invalid page count")
+    if type(layout.get("block_count")) is not int or layout["block_count"] < 1:
+        raise ArtifactError("Invalid block count")
+    previous, fragment = 0, 0
+    names = {"notes.md", "notes.html", "manifest.json"}
+    for n, page in enumerate(pages, 1):
+        if (not isinstance(page, dict) or page.get("number") != n
+                or type(page.get("used_height")) is not int
+                or not 0 < page["used_height"] <= config["height"] - 2*config["padding"] + 1
+                or not isinstance(page.get("blocks"), list) or not page["blocks"]):
+            raise ArtifactError("Invalid page layout")
+        for item in page["blocks"]:
+            if not isinstance(item, dict) or type(item.get("block")) is not int:
+                raise ArtifactError("Invalid block reference")
+            block = item["block"]
+            if block == previous + 1:
+                fragment = 1
+            elif block == previous and previous > 0:
+                fragment += 1
+            else:
+                raise ArtifactError("Missing or reordered layout block")
+            if item.get("fragment") != fragment:
+                raise ArtifactError("Invalid fragment sequence")
+            previous = block
+        if config["format"] in ("png", "both"):
+            name = f"{n}.png"
+            names.add(name)
+            if name not in expected or validate_png(directory / name) != (config["width"], config["height"]):
+                raise ArtifactError("Invalid page PNG")
+    if previous != layout["block_count"]:
+        raise ArtifactError("Incomplete layout block coverage")
+    selection = layout.get("selection")
+    if config["selected_pages"]:
+        if (not isinstance(selection, dict) or selection.get("pages") != config["selected_pages"]
+                or not isinstance(selection.get("source_attempt"), str)
+                or not re.fullmatch(r"[a-f0-9]{32}", selection["source_attempt"])
+                or max(config["selected_pages"]) > len(pages)):
+            raise ArtifactError("Invalid selective render metadata")
+    elif selection is not None:
+        raise ArtifactError("Unexpected selective render metadata")
+    if config["format"] in ("pdf", "both"):
+        names.add("notes.pdf")
+        if "notes.pdf" not in expected:
+            raise ArtifactError("Missing PDF")
+        try:
+            with pymupdf.open(directory / "notes.pdf") as pdf:
+                if (not pdf.is_pdf or pdf.is_repaired or pdf.needs_pass or len(pdf) != len(pages)
+                        or any(abs(page.rect.width - config["width"] * .75) > 1
+                               or abs(page.rect.height - config["height"] * .75) > 1 for page in pdf)):
+                    raise ArtifactError("Invalid PDF page geometry")
+        except pymupdf.FileDataError as exc:
+            raise ArtifactError("Invalid PDF data") from exc
+    if names != set(expected) or names != {path.name for path in directory.iterdir()}:
+        raise ArtifactError("Unexpected paginated artifact set")

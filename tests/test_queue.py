@@ -342,12 +342,12 @@ def test_invalid_prepared_publication_and_retry(local_queue, tmp_path, fake_rend
     assert reopened.verify(ident)
 
 
-def run_child(code: str, *args: str) -> subprocess.CompletedProcess:
+def run_child(code: str, *args: str, timeout: int = 30) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     src = str(Path(__file__).resolve().parents[1] / "src")
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (src, env.get("PYTHONPATH"))))
     return subprocess.run([sys.executable, "-c", code, *args], env=env,
-                          capture_output=True, text=True, timeout=30, check=False)
+                          capture_output=True, text=True, timeout=timeout, check=False)
 
 
 def test_worker_lock_prevents_competing_run_and_recovery(local_queue, tmp_path):

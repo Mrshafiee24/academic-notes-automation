@@ -1,0 +1,317 @@
+/* DOM-based semantic pagination. No source text is fetched or executed. */
+(segmentation => {
+    const source = document.querySelector("#source");
+    const pages = document.querySelector("#pages");
+    const warnings = [];
+    const atoms = ".ana-math,img";
+    const heading = /^H[1-6]$/;
+    const setDirections = root => root.querySelectorAll("p,h1,h2,h3,h4,h5,h6,li,td,th,ul,ol,blockquote,figcaption")
+        .forEach(el => el.setAttribute("dir", "auto"));
+    setDirections(source);
+    // Associate conventional adjacent figure captions without changing their text.
+    for (const p of [...source.children]) {
+        const next = p.nextElementSibling;
+        if (p.tagName === "P" && p.children.length === 1 && p.firstElementChild.tagName === "IMG"
+            && !p.textContent.trim() && next?.tagName === "P"
+            && /^(figure\b|fig\.|شکل|تصویر)/iu.test(next.textContent.trim())) {
+            const figure = document.createElement("figure");
+            p.before(figure);
+            figure.append(p);
+            const caption = document.createElement("figcaption");
+            caption.setAttribute("dir", "auto");
+            caption.append(...next.childNodes);
+            next.remove();
+            figure.append(caption);
+        }
+    }
+    const blocks = [...source.children];
+    if (!blocks.length) throw Error("LAYOUT_EMPTY");
+    // Preserve text exactly, excluding only HTML formatting whitespace between
+    // structural row/item wrappers. In particular code and prose spaces survive.
+    const signature = el => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const pieces = [];
+        let node;
+        while ((node = walker.nextNode())) {
+            if (!node.data.trim() && node.parentElement.matches("table,thead,tbody,tfoot,tr,ul,ol,blockquote"))
+                continue;
+            pieces.push(node.data);
+        }
+        const text = pieces.join("");
+        const ids = [...el.querySelectorAll(atoms)].map(n => n.dataset.atom);
+        if (el.matches(atoms)) ids.unshift(el.dataset.atom);
+        return {text, ids};
+    };
+    source.querySelectorAll(atoms).forEach((el, i) => { el.dataset.atom = String(i + 1); });
+    const originals = blocks.map(signature);
+    const fragments = blocks.map(() => []);
+    source.remove();
+
+    let inner;
+    const newPage = () => {
+        const sheet = document.createElement("section");
+        sheet.className = "sheet";
+        sheet.dataset.page = String(pages.children.length + 1);
+        inner = document.createElement("div");
+        inner.className = "inner";
+        sheet.append(inner);
+        pages.append(sheet);
+        if (pages.children.length > 500) throw Error("LAYOUT_PAGE_LIMIT");
+    };
+    const tolerance = 0.8;
+    const fits = () => {
+        const bounds = inner.getBoundingClientRect();
+        // flow-root contains the top-level margins. Checking every direct child
+        // avoids trusting scrollHeight alone (which rounds to integer pixels).
+        return [...inner.children].every(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.bottom <= bounds.bottom + tolerance
+                && rect.top >= bounds.top - tolerance
+                && rect.left >= bounds.left - tolerance
+                && rect.right <= bounds.right + tolerance;
+        }) && inner.scrollHeight <= Math.ceil(bounds.height + tolerance)
+           && inner.scrollWidth <= Math.ceil(bounds.width + tolerance);
+    };
+    const probe = nodes => {
+        inner.append(...nodes);
+        const ok = fits();
+        nodes.forEach(el => el.remove());
+        return ok;
+    };
+    const fitsOnEmptyPage = block => {
+        const previousInner = inner;
+        newPage();
+        const sheet = inner.parentElement;
+        const ok = probe([block.cloneNode(true)]);
+        sheet.remove();
+        inner = previousInner;
+        return ok;
+    };
+    const commit = (el, index) => {
+        el.dataset.block = String(index + 1);
+        el.dataset.fragment = String(fragments[index].length + 1);
+        inner.append(el);
+        if (!fits()) throw Error("LAYOUT_COMMIT_OVERFLOW:" + (index + 1));
+        fragments[index].push(el);
+    };
+
+    // Generate safe fragment builders. Text ranges preserve nested inline markup;
+    // math, inline code and images are indivisible. Tables split only between rows,
+    // lists between list items; ordered-list numbering remains continuous.
+    const rangeParts = el => {
+        const positions = [[el, 0]];
+        const walk = node => {
+            if (node.nodeType === Node.TEXT_NODE) {
+                for (const match of node.data.matchAll(/\S+\s*|\s+/gu)) {
+                    if (match[0].length > 120) {
+                        // Only very long unbroken words need finer safe boundaries.
+                        const graphemes = [...new Intl.Segmenter(undefined, {granularity: "grapheme"})
+                            .segment(match[0])];
+                        for (let i = 32; i < graphemes.length; i += 32)
+                            positions.push([node, match.index + graphemes[i].index]);
+                    }
+                    positions.push([node, match.index + match[0].length]);
+                }
+                return;
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE) return;
+            if (node !== el && node.matches(".ana-math,img,code,br")) {
+                positions.push([node.parentNode, [...node.parentNode.childNodes].indexOf(node) + 1]);
+                return;
+            }
+            [...node.childNodes].forEach(walk);
+        };
+        walk(el);
+        if (positions.length === 1) return null;
+        // Last boundary includes closing inline wrappers.
+        positions[positions.length - 1] = [el, el.childNodes.length];
+        return {
+            count: positions.length - 1,
+            build(a, b) {
+                const r = document.createRange();
+                r.setStart(...positions[a]); r.setEnd(...positions[b]);
+                const clone = el.cloneNode(false);
+                clone.append(r.cloneContents());
+                return clone;
+            }
+        };
+    };
+    const preParts = el => {
+        // Preserve the highlighted markup with Range boundaries at actual newlines.
+        const positions = [[el, 0]];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+            for (const match of node.data.matchAll(/\n/gu))
+                positions.push([node, match.index + 1]);
+        }
+        // Avoid an empty trailing fragment if the code ends with a newline.
+        if (el.textContent.endsWith("\n") && positions.length > 1)
+            positions[positions.length - 1] = [el, el.childNodes.length];
+        else positions.push([el, el.childNodes.length]);
+        return {
+            count: positions.length - 1,
+            build(a, b) {
+                const r = document.createRange();
+                r.setStart(...positions[a]); r.setEnd(...positions[b]);
+                const clone = el.cloneNode(false);
+                clone.append(r.cloneContents());
+                return clone;
+            }
+        };
+    };
+    const listParts = el => {
+        const children = [...el.children];
+        return {
+            count: children.length,
+            build(a, b) {
+                const clone = el.cloneNode(false);
+                if (el.tagName === "OL") clone.start = (el.start || 1) + a;
+                clone.append(...children.slice(a, b).map(n => n.cloneNode(true)));
+                return clone;
+            }
+        };
+    };
+    const tableParts = el => {
+        const rows = [...el.rows];
+        return {
+            count: rows.length,
+            minFirst: Math.min(rows.length, (el.tHead?.rows.length || 0) + 1),
+            build(a, b) {
+                const clone = el.cloneNode(false);
+                let group, parent;
+                for (const row of rows.slice(a, b)) {
+                    if (parent !== row.parentNode) {
+                        parent = row.parentNode;
+                        group = parent.cloneNode(false);
+                        clone.append(group);
+                    }
+                    group.append(row.cloneNode(true));
+                }
+                return clone;
+            }
+        };
+    };
+    const partsFor = el => {
+        if (el.matches("p")) return rangeParts(el);
+        if (el.matches("pre")) return preParts(el);
+        if (el.matches("ul,ol,blockquote")) return listParts(el);
+        if (el.matches("table")) return tableParts(el);
+        return null;
+    };
+
+    newPage();
+    for (let index = 0; index < blocks.length; index++) {
+        const block = blocks[index];
+        if (segmentation === "section" && /^H[12]$/.test(block.tagName) && inner.children.length
+                && !heading.test(inner.lastElementChild.tagName)) newPage();
+        // Move heading chains together with the following block if possible.
+        if (heading.test(block.tagName) && inner.children.length) {
+            let end = index + 1;
+            while (end < blocks.length && heading.test(blocks[end].tagName)) end++;
+            if (end < blocks.length) end++;
+            if (!probe(blocks.slice(index, end).map(n => n.cloneNode(true)))) newPage();
+        }
+        if (probe([block.cloneNode(true)])) {
+            commit(block, index);
+            continue;
+        }
+        const trailingHeading = heading.test(inner.lastElementChild?.tagName || "");
+        const hadContent = !!inner.children.length;
+        // For ordinary blocks, prefer an intact block on the next page. For
+        // a heading followed by text, try a safe initial fragment on this page.
+        if (hadContent && !trailingHeading && fitsOnEmptyPage(block)) {
+            newPage();
+            commit(block, index);
+            continue;
+        }
+        const parts = partsFor(block);
+        let start = 0;
+        if (parts && parts.count > 1) {
+            while (start < parts.count) {
+                let lo = start + 1, hi = parts.count, best = start;
+                while (lo <= hi) {
+                    const mid = Math.floor((lo + hi) / 2);
+                    if (probe([parts.build(start, mid)])) {
+                        best = mid; lo = mid + 1;
+                    } else hi = mid - 1;
+                }
+                if (start === 0 && parts.minFirst && best < parts.minFirst) best = start;
+                if (best === start) {
+                    if (!inner.children.length) throw Error("LAYOUT_UNSPLITTABLE:" + (index + 1));
+                    if (heading.test(inner.lastElementChild.tagName))
+                        warnings.push({code: "HEADING_ORPHAN", block: index + 1});
+                    newPage();
+                    continue;
+                }
+                commit(parts.build(start, best), index);
+                start = best;
+                if (start < parts.count) newPage();
+            }
+            if (fragments[index].length > 1)
+                warnings.push({code: "FORCED_SPLIT", block: index + 1,
+                    element: block.tagName, fragments: fragments[index].length});
+        } else {
+            if (inner.children.length) {
+                if (heading.test(inner.lastElementChild.tagName))
+                    warnings.push({code: "HEADING_ORPHAN", block: index + 1});
+                newPage();
+            }
+            if (!probe([block.cloneNode(true)])) throw Error("LAYOUT_UNSPLITTABLE:" + (index + 1));
+            commit(block, index);
+        }
+    }
+    // Validate ordering and actual content coverage independently of placement.
+    let previous = 0;
+    const info = [];
+    for (const sheet of pages.children) {
+        const body = sheet.firstElementChild;
+        const bounds = body.getBoundingClientRect();
+        if (!body.children.length) throw Error("LAYOUT_EMPTY_PAGE");
+        const entries = [];
+        for (const child of body.children) {
+            const id = Number(child.dataset.block);
+            if (id < previous || id > previous + 1) throw Error("LAYOUT_ORDER");
+            previous = id;
+            entries.push({block: id, fragment: Number(child.dataset.fragment)});
+            // Check every element and text range; do not hide overflow via CSS.
+            for (const node of [child, ...child.querySelectorAll("*")]) {
+                // KaTeX's accessible MathML is intentionally visually clipped.
+                if (node.closest(".katex-mathml")) continue;
+                // Stretchy KaTeX glyphs use oversized SVG paths clipped by
+                // their SVG viewport. Check the viewport, not its raw paths.
+                if (node.ownerSVGElement && node.closest(".katex")) continue;
+                for (const rect of node.getClientRects()) {
+                    if (rect.width && rect.height && (rect.left < bounds.left - 1.5
+                        || rect.right > bounds.right + 1.5 || rect.top < bounds.top - 1.5
+                        || rect.bottom > bounds.bottom + 1.5))
+                        throw Error("LAYOUT_ELEMENT_OVERFLOW:" + id + ":" + node.tagName);
+                }
+            }
+            const walker = document.createTreeWalker(child, NodeFilter.SHOW_TEXT);
+            let text;
+            while ((text = walker.nextNode())) {
+                if (!text.data.trim() || text.parentElement.closest(".katex-mathml")) continue;
+                const r = document.createRange();
+                r.selectNodeContents(text);
+                for (const rect of r.getClientRects()) {
+                    if (rect.left < bounds.left - 1.5 || rect.right > bounds.right + 1.5
+                        || rect.top < bounds.top - 1.5 || rect.bottom > bounds.bottom + 1.5)
+                        throw Error("LAYOUT_TEXT_OVERFLOW:" + id);
+                }
+            }
+        }
+        const last = body.lastElementChild.getBoundingClientRect();
+        info.push({number: Number(sheet.dataset.page), blocks: entries,
+            used_height: Math.ceil(last.bottom - bounds.top)});
+    }
+    for (let i = 0; i < originals.length; i++) {
+        const pieces = fragments[i].map(signature);
+        if (pieces.map(x => x.text).join("") !== originals[i].text
+            || JSON.stringify(pieces.flatMap(x => x.ids)) !== JSON.stringify(originals[i].ids))
+            throw Error("LAYOUT_COVERAGE:" + (i + 1));
+    }
+    if (previous !== blocks.length) throw Error("LAYOUT_COVERAGE");
+    return {pages: info, block_count: blocks.length, warnings, coverage: "verified",
+        signatures: originals, html: pages.outerHTML};
+})

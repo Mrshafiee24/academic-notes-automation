@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "academic-notes-automation"
-version = "0.4.0"
+version = "0.5.0"
 description = "Local-first academic notes workflow"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["pymupdf>=1.24,<2", "markdown-it-py>=3,<5", "playwright>=1.45,<2"]
+dependencies = ["pymupdf>=1.24,<2", "markdown-it-py>=3,<5", "playwright>=1.45,<2", "pygments>=2.18,<3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.9,<1"]
@@ -18,6 +18,9 @@ ana = "academic_notes_automation.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+academic_notes_automation = ["assets/*.js", "assets/katex/*.js", "assets/katex/*.css", "assets/katex/LICENSE", "assets/katex/fonts/*.woff2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

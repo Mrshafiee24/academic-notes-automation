@@ -78,10 +78,12 @@ serialize state updates from control clients.
    does not silently regenerate a missing cache hash.
 3. Register a staging publication attempt and enter Rendering.
 4. Write Markdown/HTML and render PNG inside a unique .partial-TASK-ATTEMPT
-   directory. Validate PNG and compute SHA-256 for each artifact.
+   directory. The M4 academic preset may produce multiple numbered PNGs,
+   PDF or both, with layout metadata. Validate artifacts and compute SHA-256.
 5. Write manifest.json with task/attempt/chapter identity, sources, provider,
    prompt version, rendering configuration and relative artifact hashes.
-6. Commit the prepared publication and Exporting state with all four hashes.
+6. Commit the prepared publication and Exporting state with all artifact hashes,
+   including the manifest itself.
 7. Validate the prepared artifacts, including cached Markdown, task/revision,
    source provenance, rendering configuration and PNG viewport; rename the directory to TASK-ATTEMPT
    on the same filesystem, then commit the Completed state and references.
@@ -102,8 +104,9 @@ and network filesystem lock semantics are outside the verified guarantees.
 Use a trusted local filesystem. Do not manually edit the database, lock or
 publication directories. The PNG validator targets Chromium's noninterlaced
 8-bit RGB/RGBA screenshots, not arbitrary PNG variants. Full-page capture may
-exceed browser/validator resource limits for very large chapters. No OCR,
-semantic pagination, remote generation, or encrypted storage is provided.
+exceed browser/validator resource limits for very large chapters. Use the
+M4 academic preset for measured semantic pagination. No OCR, remote
+generation, or encrypted storage is provided.
 
 ## CLI (Windows PowerShell)
 
@@ -129,7 +132,7 @@ Every queue command accepts a database option before the subcommand:
 | cancel TASK_ID / skip TASK_ID | Cancel or skip a chapter |
 | retry TASK_ID | Retry a failed task |
 | restart TASK_ID | Explicitly regenerate a terminal task |
-| rerender TASK_ID | Reuse saved Markdown; optional width/height/padding |
+| rerender TASK_ID | Reuse saved Markdown; optional preset, theme, dimensions, formats and page selection |
 | supply TASK_ID MARKDOWN_PATH | Import UTF-8 notes for Awaiting User |
 | recover | Reconcile interrupted tasks without running pending tasks |
 | publications TASK_ID | List all publication attempts |
@@ -153,6 +156,8 @@ text. With no template, legacy mock copies extracted text under a heading,
 and manual input is explicitly supplied. With a template, M3 plans bounded
 sections, stores versioned prompts and validates responses before publication.
 See [generation guide](generation.md) for additional commands and states.
+See [rendering guide](rendering.md) for M4 settings, page diagnostics,
+selective rendering and export.
 
 ## Verification
 

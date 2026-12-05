@@ -1,0 +1,156 @@
+# Academic rendering and export (M4)
+
+## Architecture and compatibility
+
+Enable the academic preset with --preset academic on queue add/rerender.
+Without a preset, legacy tasks retain the full-page PNG behavior. Rendering
+consumes canonical Markdown, never calls a generation provider, and preserves
+the M3 generation run and content hash on rerender.
+
+Pipeline: MarkdownIt (escaped raw HTML and inert links) -> structured HTML
+and Pygments highlighting -> local raster assets and KaTeX 0.16.22 ->
+loaded fonts and image decoding -> Chromium DOM measurement and pagination ->
+static HTML and PNG/PDF capture -> M2 staged publication and verification.
+One isolated browser per chapter is closed in finally. No browser profile,
+active tab, ChatGPT account, network generation or CDN is required.
+
+## Preset and configuration
+
+Version 1 defaults: 1100 x 1350 CSS pixels, padding 24 px, body font 18 px,
+line height 1.65, code 15 px, math scale 1, system font, light theme, default
+background, semantic segmentation, both output formats, no image root and
+no selected pages. Width 320–4000, height 320–6000, padding 0 to one quarter
+of the smaller dimension. Body font 12–32, code size 10–28, line height
+1.2–2.4, math scale 0.75–1.5. Themes: light, sepia, dark. Fonts: system
+(Segoe UI, Tahoma, Arial, sans-serif) or serif (Times New Roman, Segoe UI,
+Tahoma, serif). Background: default or six-digit hex color. Formats: png,
+pdf, both. Segmentation: semantic (pack measured blocks) or section
+(new page at H1/H2 boundaries where possible).
+
+Settings are validated, persisted as JSON and recorded in manifests. Each
+page, including the last, has fixed geometry. Manifest provenance includes
+browser and KaTeX versions, sampled actual fonts, math/CSS/pagination hashes.
+System fonts and browser versions vary; bit-identical cross-host pixels
+are not promised.
+
+## Mathematical typesetting and RTL/LTR
+
+Inline math supports dollar and backslash-parenthesis delimiters; display
+math supports double dollars and backslash-bracket delimiters. Place display
+equations on separate lines. Common LaTeX fractions, sums, matrices, aligned
+environments and symbols are supported, not full TeX. Invalid/unsupported
+math or oversized indivisible equations fail explicitly. Escape literal
+dollar signs. In Markdown tables escape separator pipes or use lvert/rvert
+for absolute values. Code spans and fences are not interpreted as math.
+Pygments highlights recognized languages, with escaped plain text fallback.
+
+Bundled KaTeX JavaScript, CSS and WOFF2 assets originate from katex@0.16.22
+and retain the accompanying MIT license; unused WOFF/TTF CSS alternatives
+are omitted. Font data is embedded in CSS. The render page blocks network
+requests. KaTeX trust is disabled, with bounded expansion and size.
+The static exported HTML has a restrictive CSP, embedded assets and no
+application scripts. Source HTML is escaped and links are inert text.
+
+Paragraphs, headings, lists, table cells and captions use automatic direction
+and plaintext bidi layout. Inline code and math use LTR isolation. List
+markers stay inside items to avoid mixed-direction marker overflow.
+Chromium CDP samples actual visible fonts. Canonical text is unchanged.
+Unicode shaping and glyph availability depend on local system fonts.
+Neutral punctuation at the boundary of long LTR sentences within RTL
+paragraphs follows Chromium's Unicode bidi algorithm and can be visually
+ambiguous. For clearer authoring, use separate English definition paragraphs
+or explicit inline code for identifiers; the renderer never rewrites source
+text to infer intended punctuation direction.
+
+## Local images
+
+Explicitly set --asset-root to a local directory. Only relative PNG/JPEG
+references within its canonical root are supported. Absolute paths, schemes,
+traversal, redirected paths, SVG and remote images are rejected. Limits:
+8 MiB per image and 32 MiB total encoded image data. Actual decoding is
+required. Adjacent image-only paragraphs and conventional Figure/Fig.
+or Persian caption paragraphs are grouped. Images scale within page bounds;
+oversized indivisible figures fail rather than clip. Image bytes are hashed
+and embedded. Preserve original image files for reproducible full rerenders.
+
+## Semantic pagination
+
+After fonts, math and image decoding, Chromium measures DOM geometry rather
+than character counts. Intact blocks are preferred. Heading chains move
+with following content where possible. Oversized paragraphs may use remaining
+space and split at text-range boundaries; long words have grapheme-aware
+boundaries. Math, inline code and images are indivisible. Code blocks split
+at newlines, lists between items with continuous numbering, tables between
+rows with the header kept with the first data row, and blockquotes between
+child blocks. Table headers are not repeated. Oversized rows, nested list
+items or equations may fail with LAYOUT_UNSPLITTABLE.
+
+FORCED_SPLIT records the original block and fragment count; HEADING_ORPHAN
+reports exceptional separation. Each page must contain ordered blocks.
+Original blocks are compared with concatenated fragments, including exact
+text (except structural wrapper whitespace) and ordered math/image atom IDs.
+Final geometry checks visible elements and text ranges against page bounds.
+KaTeX accessibility MathML and internal oversized SVG paths are intentionally
+excluded, but visible SVG viewports remain checked. Layout failures prevent
+publication; no truncation is used to fit a page. Manifest records page
+numbers, used height, block/fragment references, coverage digest and warnings.
+The layout is greedy, not a global optimizer. Some whitespace and orphan
+warnings are possible. Bounds: 4 MiB Markdown and up to 500 pages.
+
+## Export and recovery
+
+Academic publications include notes.md, static notes.html, manifest.json,
+numbered PNGs 1.png through N.png if enabled, and notes.pdf if enabled.
+PNG dimensions equal CSS page dimensions at device scale 1. PDF uses
+0.75 points per CSS pixel. Before publication the queue verifies artifact
+names and hashes, PNG structure/geometry, PDF count/geometry and manifest
+page-block ordering. Existing M2 staged/prepared publication recovers
+interruptions before or after directory rename. Old published revisions
+remain immutable; failed attempts retain cached Markdown. Abandoned
+staging directories are retained for diagnosis. Pause/Cancel are cooperative
+at safe boundaries. Physical power loss and hostile concurrent modification
+of the filesystem/database are not covered by these guarantees.
+
+Selected-page recapture requires a verified previous academic publication,
+unchanged Markdown, settings (apart from selection), layout, static HTML
+and engine provenance. The whole chapter is measured again, then selected
+PNGs are recaptured and unselected PNGs and any PDF copied and hash-checked.
+This creates a new complete publication, not a subset PDF. If settings,
+assets or layout change, use full rerender. New generation clears selection.
+
+## Windows CLI
+
+    ana queue render-presets
+    ana queue render-preview --theme dark --width 1100 --height 1350
+    ana queue add inputs/lecture.pdf --template academic --provider manual --preset academic --channel chrome
+    ana queue run
+    ana queue rerender TASK_ID --preset academic --theme sepia --format both
+    ana queue run
+    ana queue layout TASK_ID
+    ana queue verify TASK_ID
+    ana queue rerender TASK_ID --selected-pages 2
+    ana queue run
+    ana queue recover
+
+Supply manual responses as described in generation.md. All queue commands
+accept --database PATH before the command. Add/rerender support --preset,
+--theme, --width, --height, --padding, --font, --font-size, --code-size,
+--line-height, --math-scale, --background, --segmentation, --format and
+--asset-root. Only rerender accepts --selected-pages. Advanced settings
+require the academic preset. layout reports diagnostics from the latest
+verified publication plus current status/error; without a publication it
+returns null layout. run executes rendering/export; rerender does not need
+a generation call. Invalid operations return nonzero; task errors persist.
+
+## Verification scope
+
+Run python -m pytest and python -m ruff check . in the development environment.
+Tests use synthetic bilingual scientific content, real Chromium, math,
+images, table/list/code fragmentation, geometry, manifest integrity,
+selected-page rerender, process exits at publication boundaries and
+cooperative control. A clean wheel must include the vendored math/font and
+pagination assets. Browser installation remains an explicit setup step or
+use installed Chrome. No guarantee of arbitrary LaTeX compatibility,
+optimal pagination, scientific correctness, OCR or exceptionally large
+chapter resource consumption. Desktop UI and installation packaging are
+later milestones. No automatic external provider is added by M4.
