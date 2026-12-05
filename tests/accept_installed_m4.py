@@ -1,0 +1,197 @@
+"""Run with the installed ANA wheel and no checkout on PYTHONPATH.
+
+This explicit acceptance harness creates only synthetic local artifacts.
+Usage: python -I accept_installed_m4.py NEW_OUTPUT_DIRECTORY
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pymupdf
+from playwright.sync_api import sync_playwright
+
+import academic_notes_automation as ana
+from academic_notes_automation.documents import file_hash
+from academic_notes_automation.queue import Queue
+from academic_notes_automation.queue_artifacts import validate_png
+
+
+def fixture():
+    prose = " ".join(
+        f"نمونه {i:03d}: مقدار ۱۲٫۵ و 0.125 (n = 32)، "
+        f"***nested_{i:03d}*** با شناسه `CODE_TOKEN_{i:03d}` و $x_i$؛"
+        for i in range(100)
+    )
+    table = "| Iteration | توضیح | Gradient |\n| --- | --- | --- |\n" + "\n".join(
+        f"| ROW_{i:03d} | نمونه {i}، مقدار ۱۲٫۵ | $x_{{{i}}}^2$ |" for i in range(85))
+    code = "~~~python\ntext = '''\n" + "\n".join(
+        f"LITERAL_{i:03d} = synthetic gradient update" for i in range(95)) + "\n'''\n~~~"
+    items = "\n".join(f"{i}. ZERO_{i:03d} — Iteration {i}" for i in range(80))
+    return (
+        "### تحلیل عددی — Numerical Analysis\n\n" + prose
+        + "\n\n### Scientific matrix\n\n"
+        + r"$$A=\begin{bmatrix}1&2\\3&4\end{bmatrix},\quad J=\frac{1}{n}\sum_i x_i^2$$"
+        + "\n\n### Experimental table\n\n" + table
+        + "\n\n### Algorithm\n\n" + code
+        + "\n\n### Iterations\n\n" + items
+        + "\n\n![Synthetic plot](diagram.png)\n\nFigure 1 — Synthetic figure.\n\n"
+        + '<script>globalThis.unsafeFixture = true</script>\n\n'
+        + "[Inert link](https://example.invalid/fixture)\n\n"
+        + "### Conclusion\n\nFINAL_MARKER: پایان فصل علمی."
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--channel", default="chrome")
+    args = parser.parse_args()
+    root = args.root.resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    assert Path(ana.__file__).is_relative_to(Path(sys.prefix))
+    assert ana.__version__ == "0.5.0"
+    assert "PYTHONPATH" not in os.environ
+    pkg = Path(ana.__file__).parent
+    assert (pkg / "assets/paginate.js").is_file()
+    assert len(list((pkg / "assets/katex/fonts").glob("*.woff2"))) == 20
+    assert not list(pkg.glob("desktop_*.py"))
+    database = root / "queue.sqlite3"
+    executable = Path(sys.executable).with_name("ana.exe" if sys.platform == "win32" else "ana")
+
+    def cli(*command, code=0):
+        result = subprocess.run(
+            [str(executable), "queue", "--database", str(database), *map(str, command)],
+            cwd=root, env={**os.environ, "PYTHONUTF8": "1"}, capture_output=True,
+            encoding="utf-8", timeout=600, check=False,
+        )
+        assert result.returncode == code, (command[0], result.stdout, result.stderr)
+        return json.loads(result.stdout)
+
+    def verify(task):
+        assert cli("verify", task) == {"verified": True}
+        record = Queue(database).get(task)
+        assert record["status"] == "Completed"
+        folder = Path(record["output_dir"])
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        hashes = json.loads(record["artifacts"])
+        layout = manifest["layout"]
+        cfg = manifest["render_config"]
+        pages = layout["pages"]
+        assert layout["coverage"] == "verified"
+        assert layout["engine_sha256"]["pagination"] == file_hash(pkg / "assets/paginate.js")
+        assert layout["engine_sha256"]["katex"] == file_hash(pkg / "assets/katex/katex.min.js")
+        assert set(hashes) == {p.name for p in folder.iterdir()}
+        assert all(file_hash(folder / name) == digest for name, digest in hashes.items())
+        assert [p["number"] for p in pages] == list(range(1, len(pages) + 1))
+        assert all(0 < p["used_height"] <= cfg["height"] - 2*cfg["padding"] + 1 for p in pages)
+        for page in pages:
+            assert validate_png(folder / f'{page["number"]}.png') == (cfg["width"], cfg["height"])
+        with pymupdf.open(folder / "notes.pdf") as pdf:
+            assert len(pdf) == len(pages)
+            assert all(p.get_text().strip() for p in pdf)
+        print(json.dumps({"folder": str(folder), "theme": cfg["theme"],
+                          "geometry": [cfg["width"], cfg["height"], cfg["padding"]],
+                          "pages": len(pages), "math": layout["math_count"],
+                          "hashes": len(hashes), "warnings": layout["warnings"]}),
+              flush=True)
+        return folder, manifest, hashes
+
+    assets = root / "assets"
+    assets.mkdir()
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=320, height=160)
+        page.draw_line((20, 130), (300, 130))
+        page.draw_line((20, 130), (20, 20))
+        page.draw_line((20, 120), (280, 35), color=(0.1, 0.4, 0.7), width=3)
+        page.insert_text((40, 20), "Synthetic gradient", fontsize=12)
+        page.get_pixmap().save(assets / "diagram.png")
+    source = root / "source.txt"
+    source.write_text("Synthetic numerical analysis lecture.", encoding="utf-8")
+    config = root / "prompt.json"
+    config.write_text(json.dumps({"context_bytes": 64000, "output_reserve_bytes": 48000}))
+    task = cli("add", source, "--provider", "manual", "--template", "academic",
+               "--prompt-config-file", config, "--preset", "academic", "--channel", args.channel,
+               "--asset-root", assets, "--output", root / "output")["id"]
+    assert cli("run") == [{"id": task, "status": "Awaiting User"}]
+    marker = cli("preview", task, 1)["completion_marker"]
+    answer = root / "answer.md"
+    answer.write_text(fixture() + "\n\n" + marker, encoding="utf-8")
+    issues = cli("supply", task, answer)["issues"]
+    assert not any(i["severity"] == "error" for i in issues), issues
+    cli("run")
+    original, manifest, hashes = verify(task)
+    assert len(manifest["layout"]["pages"]) >= 5
+    assert [b["block"] for b in manifest["layout"]["pages"][0]["blocks"]][:4] == [1, 2, 3, 4]
+    assert manifest["layout"]["math_count"] == 186
+    assert manifest["layout"]["images"][0]["sha256"] == file_hash(assets / "diagram.png")
+
+    def inspect(folder, expected):
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel=args.channel)
+            try:
+                page = browser.new_page(offline=True, service_workers="block")
+                requests = []
+                page.on("request", lambda r: requests.append(r.url))
+                page.route("**/*", lambda route: route.abort())
+                page.set_content((folder / "notes.html").read_text(encoding="utf-8"))
+                page.evaluate("document.fonts.ready")
+                actual = page.evaluate("""() => ({
+                    rows: [...document.querySelectorAll('tbody tr')].map(n=>n.cells[0].textContent),
+                    nested: [...document.querySelectorAll('strong em,em strong')].map(n=>n.textContent),
+                    identifiers: [...document.querySelectorAll('p code')].map(n=>n.textContent),
+                    lists: [...document.querySelectorAll('.inner > ol')].map(n=>[n.start,n.children.length]),
+                    code: [...document.querySelectorAll('.inner > pre code')].map(n=>n.textContent).join(''),
+                    atoms: [...document.querySelectorAll('.ana-math,img')].map(n=>Number(n.dataset.atom)),
+                    entries: [...document.querySelectorAll('.sheet')].map(s=>({
+                        number:Number(s.dataset.page),
+                        blocks:[...s.firstElementChild.children].map(n=>({
+                            block:Number(n.dataset.block), fragment:Number(n.dataset.fragment)
+                        }))
+                    })),
+                    unsafe: document.scripts.length + document.querySelectorAll('a[href],[onerror]').length,
+                    image: document.images[0].naturalWidth,
+                    final: document.querySelector('#pages').textContent.includes('FINAL_MARKER')
+                })""")
+                assert not [r for r in requests if r.startswith(("http:", "https:", "file:"))]
+            finally:
+                browser.close()
+        assert actual["rows"] == [f"ROW_{i:03d}" for i in range(85)]
+        assert actual["nested"] == [f"nested_{i:03d}" for i in range(100)]
+        assert actual["identifiers"] == [f"CODE_TOKEN_{i:03d}" for i in range(100)]
+        assert actual["code"] == "text = '''\n" + "\n".join(
+            f"LITERAL_{i:03d} = synthetic gradient update" for i in range(95)) + "\n'''\n"
+        offset = 0
+        for start, count in actual["lists"]:
+            assert start == offset
+            offset += count
+        assert offset == 80
+        assert actual["atoms"] == list(range(1, 188))
+        assert actual["entries"] == [
+            {k: p[k] for k in ("number", "blocks")} for p in expected["layout"]["pages"]]
+        assert actual["unsafe"] == 0 and actual["image"] == 320 and actual["final"]
+
+    inspect(original, manifest)
+    cli("rerender", task, "--theme", "dark", "--width", 900, "--height", 1100)
+    cli("run")
+    dark, updated, dark_hashes = verify(task)
+    inspect(dark, updated)
+    assert dark_hashes["notes.md"] == hashes["notes.md"]
+    assert updated["generation"] == manifest["generation"]
+    assert all(file_hash(original / name) == digest for name, digest in hashes.items())
+    cli("rerender", task, "--selected-pages", 2)
+    cli("run")
+    _, selected, selected_hashes = verify(task)
+    assert selected["layout"]["selection"]["pages"] == [2]
+    assert all(selected_hashes[n] == h for n,h in dark_hashes.items()
+               if n not in {"2.png", "manifest.json"})
+    q = Queue(database)
+    assert sum(e["new"] == "Generating" for e in q.history(task)) == 1
+    assert q.check_integrity() and cli("run") == []
+    print("INSTALLED M4 COMPLEX ACCEPTANCE PASS", flush=True)
+
+
+if __name__ == "__main__":
+    main()

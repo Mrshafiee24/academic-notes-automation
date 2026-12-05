@@ -44,6 +44,15 @@
     };
     source.querySelectorAll(atoms).forEach((el, i) => { el.dataset.atom = String(i + 1); });
     const originals = blocks.map(signature);
+    // Resolve the original auto direction before detaching the source.
+    // A continuation may start with a different script than its original block.
+    const directions = new Map(blocks.filter(el => el.getAttribute("dir") === "auto")
+        .map(el => [el, getComputedStyle(el).direction]));
+    const cloneBlock = el => {
+        const clone = el.cloneNode(false);
+        if (directions.has(el)) clone.setAttribute("dir", directions.get(el));
+        return clone;
+    };
     const fragments = blocks.map(() => []);
     source.remove();
 
@@ -113,7 +122,7 @@
             content = wrapper;
             ancestor = ancestor.parentElement;
         }
-        const clone = el.cloneNode(false);
+        const clone = cloneBlock(el);
         clone.append(content);
         return clone;
     };
@@ -176,8 +185,8 @@
         return {
             count: children.length,
             build(a, b) {
-                const clone = el.cloneNode(false);
-                if (el.tagName === "OL") clone.start = (el.start || 1) + a;
+                const clone = cloneBlock(el);
+                if (el.tagName === "OL") clone.start = el.start + a;
                 clone.append(...children.slice(a, b).map(n => n.cloneNode(true)));
                 return clone;
             }
@@ -217,11 +226,20 @@
         if (segmentation === "section" && /^H[12]$/.test(block.tagName) && inner.children.length
                 && !heading.test(inner.lastElementChild.tagName)) newPage();
         // Move heading chains together with the following block if possible.
-        if (heading.test(block.tagName) && inner.children.length) {
+        if (heading.test(block.tagName) && inner.children.length
+                && !heading.test(inner.lastElementChild.tagName)) {
             let end = index + 1;
             while (end < blocks.length && heading.test(blocks[end].tagName)) end++;
-            if (end < blocks.length) end++;
-            if (!probe(blocks.slice(index, end).map(n => n.cloneNode(true)))) newPage();
+            const chain = blocks.slice(index, end).map(n => n.cloneNode(true));
+            const next = blocks[end];
+            if (next) {
+                const parts = partsFor(next);
+                // If the following block is oversized, reserve only its first
+                // safe fragment, rather than separating the heading chain.
+                chain.push(parts && !fitsOnEmptyPage(next)
+                    ? parts.build(0, parts.minFirst || 1) : next.cloneNode(true));
+            }
+            if (!probe(chain)) newPage();
         }
         if (probe([block.cloneNode(true)])) {
             commit(block, index);

@@ -93,7 +93,8 @@ def render_advanced(markdown: str, directory: Path, config: dict,
             raise RenderError("Browser launch failed; install Chromium or select installed Chrome") from None
         try:
             page = browser.new_page(viewport={"width": w, "height": h},
-                                    device_scale_factor=1, bypass_csp=True)
+                                    device_scale_factor=1, bypass_csp=True,
+                                    offline=True, service_workers="block")
             page.set_default_timeout(30000)
             page.route("**/*", lambda route: route.abort())
             page.set_content(html, wait_until="load")

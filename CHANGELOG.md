@@ -2,6 +2,11 @@
 
 ## 0.5.0
 
+- Preserve zero-based list numbering, original continuation direction and
+  heading chains before oversized content; reject malformed image paths.
+- Use an explicitly offline render context with service workers blocked.
+- Add installed-wheel scientific acceptance and partial-capture recovery tests.
+
 - M4 hardening: retain inline formatting and highlighted code across page
   splits; reject table-cell overflow and verify recovery without regeneration.
 

@@ -98,15 +98,24 @@ def render_math(tokens, idx, options, env):
 def _image(src: str, root: str | None) -> tuple[str, str]:
     if not root or not Path(root).is_dir():
         raise RenderError("Images require an explicitly configured local asset root")
-    parsed = urlsplit(src)
-    name = unquote(parsed.path)
+    try:
+        parsed = urlsplit(src)
+        name = unquote(parsed.path, errors="strict")
+    except ValueError:
+        raise RenderError("Invalid image URL or path encoding") from None
     if (parsed.scheme or parsed.netloc or parsed.query or parsed.fragment
             or "\\" in name or ":" in name or name.startswith("/")
+            or any(ord(char) < 32 or ord(char) == 127 for char in name)
             or any(part in {"", ".", ".."} for part in name.split("/"))):
         raise RenderError("Only relative image paths inside the asset root are allowed")
     base = Path(root)
     path = base.joinpath(*name.split("/"))
-    if path.resolve() != path or not path.is_file() or not path.is_relative_to(base):
+    try:
+        valid = (not path.is_reserved() and path.resolve() == path
+                 and path.is_file() and path.is_relative_to(base))
+    except (OSError, ValueError, RuntimeError):
+        raise RenderError("Invalid or inaccessible image path") from None
+    if not valid:
         raise RenderError("Missing or redirected image")
     if path.stat().st_size > MAX_IMAGE:
         raise RenderError("Image exceeds resource limit")

@@ -168,3 +168,18 @@ prepared output while retaining the previous verified revision. The bidi
 punctuation limitation above still applies. These tests use synthetic sources.
 The CLI regression also verifies that a cell-overflow failure can be resolved
 by widening the page and rerendering the unchanged canonical Markdown.
+
+Further acceptance covers zero-based ordered lists, explicit continuation
+direction, heading chains before oversized paragraphs, malformed image URLs,
+and interruption after the first PNG capture. Original text is not rewritten;
+plaintext Unicode bidi behavior may still affect visual punctuation and runs.
+The rendering browser context is explicitly offline with service workers
+blocked, in addition to request routing. This is page-context isolation, not
+an operating-system network sandbox for the browser process.
+
+For installed-package acceptance, run tests/accept_installed_m4.py with the
+Python interpreter of a fresh wheel installation, without PYTHONPATH and with
+a new output directory. The harness uses the installed CLI, synthetic sources,
+186 math expressions, 85 table rows, 100 nested emphasis/identifier pairs,
+95 multiline string entries, 80 numbered items and a generated raster figure.
+It checks complete default, dark-theme and selected-page publications.
