@@ -19,6 +19,9 @@ notes.html
 manifest.json
 *.sqlite*
 *.db
+*.db-*
+*.worker.lock
+.partial-*/
 *.pdf
 *.png
 !.github/**

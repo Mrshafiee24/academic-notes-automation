@@ -173,3 +173,29 @@ class DocumentCatalog:
             raise DocumentError("Reorder must contain every chapter exactly once")
         self.chapters = [replace(by_id[ident], number=i)
                          for i, ident in enumerate(ids, 1)]
+
+
+def chapter_from_paths(paths: list[Path], pages: list[str] | None = None, *,
+                       number: int | None = None, title: str | None = None) -> Chapter:
+    """Build a chapter from user-selected files and inclusive page ranges."""
+    if not paths:
+        raise DocumentError("At least one source is required")
+    if pages and len(pages) != len(paths):
+        raise DocumentError("Provide one page range per source")
+    catalog = DocumentCatalog()
+    documents = [catalog.import_file(path) for path in paths]
+    sources = []
+    for doc, spec in zip(documents, pages or ["all"] * len(paths)):
+        if spec == "all":
+            sources.append(SourceRange(doc))
+        else:
+            try:
+                start, end = map(int, spec.split(":"))
+            except ValueError as exc:
+                raise DocumentError("Page range must be START:END or all") from exc
+            sources.append(SourceRange(doc, start, end))
+    inferred_number, inferred_title = filename_chapter(paths[0])
+    chapter = Chapter(number if number is not None else inferred_number or 1,
+                      title if title is not None else inferred_title, tuple(sources))
+    catalog.add_chapter(chapter)
+    return chapter

@@ -2,7 +2,7 @@
 
 - M0 / 0.1.0: foundation and vertical slice (completed)
 - M1 / 0.2.0: document ingestion, metadata, chapter grouping (core implemented; GUI in M5)
-- M2 / 0.3.0: persistent queue, transitions, recovery
+- M2 / 0.3.0: persistent queue, transitions, recovery (core implemented; GUI in M5)
 - M3 / 0.4.0: providers, versioned prompts, validation
 - M4 / 0.5.0: math, RTL, semantic pagination, export
 - M5 / 0.6.0: desktop application

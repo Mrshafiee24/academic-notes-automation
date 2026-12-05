@@ -22,13 +22,13 @@ def mock_generate(text: str) -> str:
     return "# Mock notes\n\n" + text
 
 
-def html_from_markdown(markdown: str) -> str:
+def html_from_markdown(markdown: str, *, padding: int = 24) -> str:
     if not markdown.strip():
         raise ValueError("Empty notes")
     body = MarkdownIt("commonmark", {"html": False}).enable("table").render(markdown)
     return (
         '<!doctype html><html lang="fa"><meta charset="utf-8">'
-        '<style>body{margin:0;padding:24px;font:18px/1.65 Arial,sans-serif;'
+        f'<style>body{{margin:0;padding:{padding}px;font:18px/1.65 Arial,sans-serif;'
         'overflow-wrap:anywhere}pre{white-space:pre-wrap;direction:ltr}'
         'table{border-collapse:collapse;max-width:100%}td,th{border:1px solid #aaa;'
         'padding:6px}img{max-width:100%}p,h1,h2,h3,li,td,th{unicode-bidi:plaintext}'
@@ -36,14 +36,15 @@ def html_from_markdown(markdown: str) -> str:
     )
 
 
-def render_png(html: str, destination: Path, channel: str | None = None) -> None:
+def render_png(html: str, destination: Path, channel: str | None = None, *,
+               width: int = 1100, height: int = 1350) -> None:
     with sync_playwright() as playwright:
         options = {"headless": True}
         if channel:
             options["channel"] = channel
         browser = playwright.chromium.launch(**options)
         try:
-            page = browser.new_page(viewport={"width": 1100, "height": 1350})
+            page = browser.new_page(viewport={"width": width, "height": height})
             page.route("**/*", lambda route: route.abort())
             page.set_content(html, wait_until="load")
             page.screenshot(path=str(destination), full_page=True, animations="disabled")

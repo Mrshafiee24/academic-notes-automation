@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Persistent SQLite projects, courses, chapters, source ranges, tasks and catalog restoration.
+- Sequential queue, explicit transitions and history, manual input, pause/resume,
+  cancel/skip, retry, restart and independent rerender.
+- OS-level worker exclusion and recovery of interrupted or prepared publications.
+- Durable Markdown cache, configurable viewport and padding, immutable output
+  revisions, PNG validation, SHA-256 manifests and integrity checks.
+- Queue CLI and synthetic regression, subprocess crash and real rendering tests.
+
 ## 0.2.0
 
 - Validated PDF, Markdown and text catalog with content hashes, page ranges, chapter grouping and ordering.
