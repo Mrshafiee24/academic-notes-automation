@@ -85,6 +85,11 @@ rows with the header kept with the first data row, and blockquotes between
 child blocks. Table headers are not repeated. Oversized rows, nested list
 items or equations may fail with LAYOUT_UNSPLITTABLE.
 
+Range-based paragraph and code fragments retain their common inline ancestor
+wrappers, including emphasis, strong text, code elements and syntax-highlight
+spans. An indivisible equation that extends beyond its table cell fails with
+LAYOUT_CELL_OVERFLOW rather than overlapping adjacent scientific data.
+
 FORCED_SPLIT records the original block and fragment count; HEADING_ORPHAN
 reports exceptional separation. Each page must contain ordered blocks.
 Original blocks are compared with concatenated fragments, including exact
@@ -154,3 +159,12 @@ use installed Chrome. No guarantee of arbitrary LaTeX compatibility,
 optimal pagination, scientific correctness, OCR or exceptionally large
 chapter resource consumption. Desktop UI and installation packaging are
 later milestones. No automatic external provider is added by M4.
+
+Focused hardening regressions in test_render_hardening.py exercise nested
+inline formatting across pages, highlighted multiline code, cell-local
+overflow, mixed Persian/English numbers and punctuation, inert HTML and links
+in offline exported HTML, embedded raster assets, and recovery from corrupted
+prepared output while retaining the previous verified revision. The bidi
+punctuation limitation above still applies. These tests use synthetic sources.
+The CLI regression also verifies that a cell-overflow failure can be resolved
+by widening the page and rerendering the unchanged canonical Markdown.

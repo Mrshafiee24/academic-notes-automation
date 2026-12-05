@@ -2,6 +2,9 @@
 
 ## 0.5.0
 
+- M4 hardening: retain inline formatting and highlighted code across page
+  splits; reject table-cell overflow and verify recovery without regeneration.
+
 - Opt-in academic rendering preset with offline KaTeX, mixed-direction
   typography, highlighted code and explicitly authorized local raster assets.
 - DOM-measured pagination with safe block fragmentation, coverage and

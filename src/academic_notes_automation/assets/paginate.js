@@ -98,6 +98,25 @@
     // Generate safe fragment builders. Text ranges preserve nested inline markup;
     // math, inline code and images are indivisible. Tables split only between rows,
     // lists between list items; ordered-list numbering remains continuous.
+    // Range.cloneContents omits the common ancestor itself. Restore its
+    // inline ancestry when both boundaries fall inside the same wrapper.
+    const cloneRange = (el, start, end) => {
+        const range = document.createRange();
+        range.setStart(...start);
+        range.setEnd(...end);
+        let content = range.cloneContents();
+        let ancestor = range.commonAncestorContainer;
+        if (ancestor.nodeType !== Node.ELEMENT_NODE) ancestor = ancestor.parentElement;
+        while (ancestor !== el) {
+            const wrapper = ancestor.cloneNode(false);
+            wrapper.append(content);
+            content = wrapper;
+            ancestor = ancestor.parentElement;
+        }
+        const clone = el.cloneNode(false);
+        clone.append(content);
+        return clone;
+    };
     const rangeParts = el => {
         const positions = [[el, 0]];
         const walk = node => {
@@ -128,11 +147,7 @@
         return {
             count: positions.length - 1,
             build(a, b) {
-                const r = document.createRange();
-                r.setStart(...positions[a]); r.setEnd(...positions[b]);
-                const clone = el.cloneNode(false);
-                clone.append(r.cloneContents());
-                return clone;
+                return cloneRange(el, positions[a], positions[b]);
             }
         };
     };
@@ -152,11 +167,7 @@
         return {
             count: positions.length - 1,
             build(a, b) {
-                const r = document.createRange();
-                r.setStart(...positions[a]); r.setEnd(...positions[b]);
-                const clone = el.cloneNode(false);
-                clone.append(r.cloneContents());
-                return clone;
+                return cloneRange(el, positions[a], positions[b]);
             }
         };
     };
@@ -275,6 +286,13 @@
             previous = id;
             entries.push({block: id, fragment: Number(child.dataset.fragment)});
             // Check every element and text range; do not hide overflow via CSS.
+            const outsideCell = (node, rect) => {
+                const cell = node.closest("td,th");
+                if (!cell || !rect.width || !rect.height) return false;
+                const limit = cell.getBoundingClientRect();
+                return rect.left < limit.left - 1.5 || rect.right > limit.right + 1.5
+                    || rect.top < limit.top - 1.5 || rect.bottom > limit.bottom + 1.5;
+            };
             for (const node of [child, ...child.querySelectorAll("*")]) {
                 // KaTeX's accessible MathML is intentionally visually clipped.
                 if (node.closest(".katex-mathml")) continue;
@@ -282,6 +300,8 @@
                 // their SVG viewport. Check the viewport, not its raw paths.
                 if (node.ownerSVGElement && node.closest(".katex")) continue;
                 for (const rect of node.getClientRects()) {
+                    if (outsideCell(node, rect))
+                        throw Error("LAYOUT_CELL_OVERFLOW:" + id);
                     if (rect.width && rect.height && (rect.left < bounds.left - 1.5
                         || rect.right > bounds.right + 1.5 || rect.top < bounds.top - 1.5
                         || rect.bottom > bounds.bottom + 1.5))
@@ -295,6 +315,8 @@
                 const r = document.createRange();
                 r.selectNodeContents(text);
                 for (const rect of r.getClientRects()) {
+                    if (outsideCell(text.parentElement, rect))
+                        throw Error("LAYOUT_CELL_OVERFLOW:" + id);
                     if (rect.left < bounds.left - 1.5 || rect.right > bounds.right + 1.5
                         || rect.top < bounds.top - 1.5 || rect.bottom > bounds.bottom + 1.5)
                         throw Error("LAYOUT_TEXT_OVERFLOW:" + id);
