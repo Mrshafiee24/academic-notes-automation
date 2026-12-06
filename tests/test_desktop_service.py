@@ -1,6 +1,7 @@
 """Desktop adapter tests without the optional Qt dependency."""
 
 import json
+from contextlib import contextmanager
 
 import pytest
 
@@ -11,6 +12,67 @@ from academic_notes_automation.desktop_service import (
     save_preferences,
 )
 from academic_notes_automation.documents import file_hash
+
+
+def test_details_use_one_consistent_database_view(tmp_path, monkeypatch):
+    service = DesktopService(Preferences.defaults(tmp_path))
+    other = DesktopService(service.preferences)
+    source = tmp_path / "source.txt"
+    source.write_text("Synthetic lecture.", encoding="utf-8")
+    ident = service.enqueue([(str(source), "all")], project="p", course="c",
+                            number=1, title="Synthetic")
+    original = service.queue.transaction
+    transactions = []
+
+    @contextmanager
+    def interleaved():
+        with original() as db:
+            yield db
+        transactions.append(True)
+        if len(transactions) == 1:
+            other.queue.control(ident, "pause")
+
+    monkeypatch.setattr(service.queue, "transaction", interleaved)
+    details = service.details(ident)
+    assert other.queue.get(ident)["status"] == "Paused"
+    assert details["task"]["status"] == details["history"][-1]["new"] == "Pending"
+    assert len(transactions) == 1
+    assert service.details(ident)["task"]["status"] == "Paused"
+
+
+def test_snapshot_catalog_and_queue_share_one_database_view(tmp_path, monkeypatch):
+    service = DesktopService(Preferences.defaults(tmp_path))
+    other = DesktopService(service.preferences)
+    first, second = tmp_path / "first.txt", tmp_path / "second.md"
+    first.write_text("Synthetic first lecture.", encoding="utf-8")
+    second.write_text("Synthetic second lecture.", encoding="utf-8")
+    ident = service.enqueue([(str(first), "all")], project="p", course="c",
+                            number=1, title="First")
+    original = service.queue.transaction
+    transactions = []
+
+    @contextmanager
+    def interleaved():
+        with original() as db:
+            yield db
+        transactions.append(True)
+        if len(transactions) == 1:
+            other.enqueue([(str(second), "all")], project="p2", course="c2",
+                          number=1, title="Second")
+            other.queue.set_paused(True)
+
+    monkeypatch.setattr(service.queue, "transaction", interleaved)
+    snapshot = service.snapshot()
+    assert [task["id"] for task in snapshot["tasks"]] == [ident]
+    assert {course["id"] for course in snapshot["courses"]} == {"c"}
+    assert {project["id"] for project in snapshot["projects"]} == {"p"}
+    assert len(snapshot["sources"]) == 1 and not snapshot["paused"]
+    assert snapshot["progress"]["total"] == 1
+    assert len(transactions) == 1
+    updated = service.snapshot()
+    assert updated["paused"] and updated["progress"]["total"] == 2
+    assert {course["id"] for course in updated["courses"]} == {"c", "c2"}
+    assert len(updated["sources"]) == 2
 
 
 def test_preferences_roundtrip_and_validation(tmp_path):

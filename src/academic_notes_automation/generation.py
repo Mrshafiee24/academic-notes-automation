@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -199,8 +200,8 @@ class GenerationEngine:
             if template_row(db, name, version)["body"] != body:
                 raise ValueError("Template version is immutable; choose a new version")
 
-    def templates(self) -> list[dict]:
-        with self.queue.transaction() as db:
+    def templates(self, *, connection: sqlite3.Connection | None = None) -> list[dict]:
+        with (self.queue.transaction() if connection is None else nullcontext(connection)) as db:
             return [dict(row) for row in db.execute(
                 "SELECT name,version,sha256 FROM prompt_templates ORDER BY name,version")]
 
@@ -208,8 +209,8 @@ class GenerationEngine:
         with self.queue.transaction() as db:
             return template_row(db, name, version)
 
-    def state(self, task_id: str) -> dict | None:
-        with self.queue.transaction() as db:
+    def state(self, task_id: str, *, connection: sqlite3.Connection | None = None) -> dict | None:
+        with (self.queue.transaction() if connection is None else nullcontext(connection)) as db:
             return current(db, task_id)
 
     def history(self, task_id: str) -> list[dict]:
@@ -250,8 +251,8 @@ class GenerationEngine:
             raise ValueError("Section plan integrity mismatch")
         return rows
 
-    def sections(self, task_id: str) -> list[dict]:
-        with self.queue.transaction() as db:
+    def sections(self, task_id: str, *, connection: sqlite3.Connection | None = None) -> list[dict]:
+        with (self.queue.transaction() if connection is None else nullcontext(connection)) as db:
             run = current(db, task_id)
             if run is None:
                 raise ValueError("Task has no versioned generation plan")

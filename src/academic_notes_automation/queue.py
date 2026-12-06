@@ -5,7 +5,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -180,12 +180,12 @@ class Queue:
         if db.execute("SELECT project_id FROM courses WHERE id=?", (ident,)).fetchone()[0] != project:
             raise QueueError("Course belongs to another project")
 
-    def projects(self) -> list[dict]:
-        with self.transaction() as db:
+    def projects(self, *, connection: sqlite3.Connection | None = None) -> list[dict]:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             return [dict(row) for row in db.execute("SELECT * FROM projects ORDER BY id")]
 
-    def courses(self) -> list[dict]:
-        with self.transaction() as db:
+    def courses(self, *, connection: sqlite3.Connection | None = None) -> list[dict]:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             return [dict(row) for row in db.execute("SELECT * FROM courses ORDER BY project_id,id")]
 
     def register_source(self, path: Path) -> Document:
@@ -201,8 +201,8 @@ class Queue:
         return Document(Path(row["path"]), row["digest"], row["size"], row["format"],
                         row["pages"], row["title"], tuple(json.loads(row["blank"])))
 
-    def documents(self) -> list[Document]:
-        with self.transaction() as db:
+    def documents(self, *, connection: sqlite3.Connection | None = None) -> list[Document]:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             return [self._document(row) for row in db.execute("SELECT * FROM documents ORDER BY path")]
 
     @staticmethod
@@ -286,8 +286,8 @@ class Queue:
                 generation.create_run(db, ident, snapshot)
         return ident
 
-    def get(self, ident: str) -> dict:
-        with self.transaction() as db:
+    def get(self, ident: str, *, connection: sqlite3.Connection | None = None) -> dict:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             row = db.execute("SELECT t.*,c.number,c.title,c.course_id FROM queue_tasks t "
                              "JOIN chapters c ON c.id=t.chapter_id WHERE t.id=?",
                              (ident,)).fetchone()
@@ -295,8 +295,8 @@ class Queue:
                 raise QueueError("Unknown task")
             return dict(row)
 
-    def list(self) -> list[dict]:
-        with self.transaction() as db:
+    def list(self, *, connection: sqlite3.Connection | None = None) -> list[dict]:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             return [dict(row) for row in db.execute(
                 "SELECT t.id,t.chapter_id,t.status,t.provider,t.prompt_version,t.prompt_config,"
                 "t.output_root,t.channel,t.created,t.completed,t.retries,t.error,t.artifacts,"
@@ -304,8 +304,8 @@ class Queue:
                 "c.number,c.title,c.course_id FROM queue_tasks t JOIN chapters c "
                 "ON c.id=t.chapter_id ORDER BY c.course_id,c.number,t.created")]
 
-    def chapter(self, ident: str) -> Chapter:
-        with self.transaction() as db:
+    def chapter(self, ident: str, *, connection: sqlite3.Connection | None = None) -> Chapter:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             return self._chapter(db, ident)
 
     @staticmethod
@@ -349,8 +349,8 @@ class Queue:
             for number, chapter_id in enumerate(chapter_ids, 1):
                 db.execute("UPDATE chapters SET number=? WHERE id=?", (number, chapter_id))
 
-    def history(self, ident: str) -> list[dict]:
-        with self.transaction() as db:
+    def history(self, ident: str, *, connection: sqlite3.Connection | None = None) -> list[dict]:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             if not db.execute("SELECT 1 FROM queue_tasks WHERE id=?", (ident,)).fetchone():
                 raise QueueError("Unknown task")
             return [dict(r) for r in db.execute("SELECT * FROM transitions WHERE task_id=? "
@@ -466,8 +466,8 @@ class Queue:
         with self.transaction() as db:
             db.execute("UPDATE queue_settings SET paused=? WHERE id=1", (int(paused),))
 
-    def is_paused(self) -> bool:
-        with self.transaction() as db:
+    def is_paused(self, *, connection: sqlite3.Connection | None = None) -> bool:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             return bool(db.execute("SELECT paused FROM queue_settings WHERE id=1").fetchone()[0])
 
     def check_integrity(self) -> bool:
@@ -513,8 +513,8 @@ class Queue:
                 processed.append(ident)
         return processed
 
-    def publications(self, ident: str) -> list[dict]:
-        with self.transaction() as db:
+    def publications(self, ident: str, *, connection: sqlite3.Connection | None = None) -> list[dict]:
+        with (self.transaction() if connection is None else nullcontext(connection)) as db:
             return [dict(row) for row in db.execute(
                 "SELECT * FROM publications WHERE task_id=? ORDER BY created,attempt", (ident,))]
 

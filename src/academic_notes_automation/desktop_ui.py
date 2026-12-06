@@ -113,6 +113,8 @@ class DesktopWindow(QMainWindow):
         self.detail_ident = None
         self.selection_epoch = 0
         self.read_epoch = 0
+        self.state_epoch = 0
+        self.state_ready = False
         self.closing = False
         self.close_requested = False
         self.data = {}
@@ -239,7 +241,8 @@ class DesktopWindow(QMainWindow):
         }
         for label, button in self.buttons.items():
             if label != "Close":
-                button.setEnabled(enabled and rules.get(label, True))
+                button.setEnabled(enabled and (self.state_ready or label == "Refresh")
+                                  and rules.get(label, True))
 
     def submit(self, function, done=None, failed=None):
         if self.closing or self.close_requested:
@@ -265,7 +268,7 @@ class DesktopWindow(QMainWindow):
         QMessageBox.warning(self, "Operation failed", str(error))
 
     def action(self, function, done=None, *, selection=None):
-        if (self.action_pending or self.close_requested
+        if (self.action_pending or self.close_requested or not self.state_ready
                 or (selection is not None and selection != self.selection_token())):
             return
         # A mutation can make pending read-only dialogs obsolete. Its own
@@ -276,15 +279,12 @@ class DesktopWindow(QMainWindow):
 
         def completed(result):
             self.action_pending = False
-            self.update_controls()
-            self.refresh()
-            self.refresh_details()
+            self.refresh_committed_state()
             if done and (selection is None or selection == self.selection_token()):
                 done(result)
         def failed(message):
             self.action_pending = False
-            self.update_controls()
-            self.refresh()
+            self.refresh_committed_state()
             self.error(f"Task {selection[0]}: {message}" if selection else message)
         self.submit(function, completed, failed)
 
@@ -311,7 +311,7 @@ class DesktopWindow(QMainWindow):
 
     def submit_selected(self, token, function, done):
         """Only the latest explicit read for the current selection may open a dialog."""
-        if token != self.read_token():
+        if token != self.read_token() or not self.state_ready or self.action_pending:
             return
 
         def guarded(callback):
@@ -322,19 +322,52 @@ class DesktopWindow(QMainWindow):
 
         self.submit(function, guarded(done), guarded(self.error))
 
+    def invalidate_details(self):
+        self.state_epoch += 1
+        self.read_epoch += 1
+        self.detail.setPlainText("Loading chapter…" if self.selected() else "")
+        self.history.clear()
+        self.revisions.clear()
+
+    def refresh_committed_state(self):
+        """A completed mutation invalidates even reads of the same selected task."""
+        self.state_ready = False
+        self.invalidate_details()
+        self.status.setText("Refreshing committed queue state…")
+        self.update_controls()
+        self.refresh()
+
     def refresh(self):
         if self.snapshot_pending or self.closing or self.close_requested:
             return
         self.snapshot_pending = True
+        epoch = self.state_epoch
 
         def failed(message):
             self.snapshot_pending = False
-            self.status.setText(message)
+            if epoch != self.state_epoch:
+                self.refresh()
+                return
+            self.state_ready = False
+            self.invalidate_details()
+            self.status.setText(f"Refresh failed: {message}")
+            if self.selected():
+                self.detail.setPlainText("Queue state unavailable. Refresh to retry.")
+            self.update_controls()
 
         def loaded(data):
             self.snapshot_pending = False
+            if epoch != self.state_epoch:
+                self.refresh()
+                return
             previous = self.selected()
+            old_tasks = self.data.get("tasks", [])
+            old_task = next((t for t in old_tasks if t["id"] == previous), None)
+            new_task = next((t for t in data["tasks"] if t["id"] == previous), None)
+            if old_task != new_task:
+                self.invalidate_details()
             self.data = data
+            self.state_ready = True
             self.table.blockSignals(True)
             self.table.setRowCount(len(data["tasks"]))
             selected_row = -1
@@ -349,8 +382,10 @@ class DesktopWindow(QMainWindow):
                     selected_row = index
             if selected_row >= 0:
                 self.table.selectRow(selected_row)
-            elif data["tasks"]:
+            elif data["tasks"] and not old_tasks:
                 self.table.selectRow(0)
+            else:
+                self.table.clearSelection()
             self.table.blockSignals(False)
             self.status.setText(
                 f"{len(data['tasks'])} tasks | Queue "
@@ -379,17 +414,24 @@ class DesktopWindow(QMainWindow):
         if ident != self.detail_ident:
             self.detail_ident = ident
             self.selection_epoch += 1
-            self.detail.setPlainText("Loading chapter…" if ident else "")
+            self.detail.setPlainText(("Loading chapter…" if self.state_ready else
+                                      "Waiting for queue refresh…") if ident else "")
             self.history.clear()
             self.revisions.clear()
-        if self.detail_pending or not ident:
+        if self.detail_pending or not ident or not self.state_ready:
             return
         self.detail_pending = True
-        token = self.selection_token()
+        token = (self.selection_token(), self.state_epoch)
 
         def done(data):
             self.detail_pending = False
-            if self.selection_token() == token:
+            if self.state_ready and (self.selection_token(), self.state_epoch) == token:
+                # The inspector and queue snapshot are independently scheduled.
+                # A concurrent CLI/worker commit may fall between their reads.
+                summary = next((t for t in self.data["tasks"] if t["id"] == ident), None)
+                if summary is None or any(data["task"].get(k) != v for k, v in summary.items()):
+                    self.refresh_committed_state()
+                    return
                 self.detail.setPlainText(json_text({
                     k: v for k, v in data.items() if k not in {"history", "publications"}}))
                 self.history.setPlainText("\n\n".join(
@@ -405,7 +447,7 @@ class DesktopWindow(QMainWindow):
 
         def failed(message):
             self.detail_pending = False
-            if self.selection_token() == token:
+            if self.state_ready and (self.selection_token(), self.state_epoch) == token:
                 self.detail.setPlainText(message)
                 self.history.clear()
                 self.revisions.clear()
@@ -415,21 +457,20 @@ class DesktopWindow(QMainWindow):
         self.submit(lambda: self.service.details(ident), done, failed)
 
     def run_queue(self):
-        if self.worker_active or self.action_pending or self.close_requested:
+        if (self.worker_active or self.action_pending or self.close_requested
+                or not self.state_ready):
             return
+        self.read_epoch += 1
         self.worker_active = True
         self.update_controls()
 
         def completed(result):
             self.worker_active = False
-            self.update_controls()
-            self.refresh()
-            self.refresh_details()
+            self.refresh_committed_state()
 
         def failed(message):
             self.worker_active = False
-            self.update_controls()
-            self.refresh()
+            self.refresh_committed_state()
             self.error(message)
 
         self.submit(self.service.queue.run, completed, failed)

@@ -112,22 +112,29 @@ class DesktopService:
         self.queue = Queue(Path(self.preferences.database))
 
     def snapshot(self) -> dict:
-        tasks = self.queue.list()
+        # All rows in one view describe the same committed SQLite state.
+        with self.queue.transaction() as db:
+            tasks = self.queue.list(connection=db)
+            paused = self.queue.is_paused(connection=db)
+            projects = self.queue.projects(connection=db)
+            courses = self.queue.courses(connection=db)
+            templates = self.queue.generation.templates(connection=db)
+            documents = self.queue.documents(connection=db)
         counts = dict(Counter(task["status"] for task in tasks))
         # Do not expose private prompt configuration or note bodies in list views.
         fields = ("id", "course_id", "number", "title", "provider", "status",
                   "revision", "error", "output_dir", "markdown_hash")
         return {
-            "paused": self.queue.is_paused(),
+            "paused": paused,
             "progress": {"total": len(tasks), "completed": counts.get("Completed", 0),
                          "counts": counts, "active": [
                              {"id": task["id"], "title": task["title"], "stage": task["status"]}
                              for task in tasks if task["status"] in ACTIVE]},
             "tasks": [{key: task[key] for key in fields} for task in tasks],
-            "projects": self.queue.projects(),
-            "courses": self.queue.courses(),
-            "templates": self.queue.generation.templates(),
-            "sources": [asdict(doc) | {"path": str(doc.path)} for doc in self.queue.documents()],
+            "projects": projects,
+            "courses": courses,
+            "templates": templates,
+            "sources": [asdict(doc) | {"path": str(doc.path)} for doc in documents],
         }
 
     def enqueue(self, sources: list[tuple[str, str]], *, project: str, course: str,
@@ -144,19 +151,20 @@ class DesktopService:
                               channel=pref.channel, render_config=pref.render)
 
     def details(self, ident: str) -> dict:
-        task = self.queue.get(ident)
-        task.pop("markdown", None)
-        task.pop("manual", None)
-        run = self.queue.generation.state(ident)
-        return {
-            "task": task,
-            "sources": self.queue.chapter(ident).references(),
-            "history": self.queue.history(ident),
-            "publications": self.queue.publications(ident),
-            "sections": self.queue.generation.sections(ident) if run else [],
-            "review": run["review"] if run else None,
-            "validation": json.loads(run["report"]) if run else [],
-        }
+        with self.queue.transaction() as db:
+            task = self.queue.get(ident, connection=db)
+            task.pop("markdown", None)
+            task.pop("manual", None)
+            run = self.queue.generation.state(ident, connection=db)
+            return {
+                "task": task,
+                "sources": self.queue.chapter(ident, connection=db).references(),
+                "history": self.queue.history(ident, connection=db),
+                "publications": self.queue.publications(ident, connection=db),
+                "sections": self.queue.generation.sections(ident, connection=db) if run else [],
+                "review": run["review"] if run else None,
+                "validation": json.loads(run["report"]) if run else [],
+            }
 
     def move_chapter(self, ident: str, offset: int) -> None:
         if offset not in (-1, 1):

@@ -43,6 +43,7 @@ Preferences if available. To install bundled Chromium explicitly use
    suppressed, while failures identify the affected task. Chapter arrows reorder chapters within
    their course through the existing queue operation. Rerender accepts JSON
    overrides, preserves cached Markdown and does not request new generation.
+   Clearing the selection leaves it empty across periodic refreshes.
 6. Preview / export selects a published revision. The preview browser provides
    numeric PNG ordering, previous/next navigation, PDF page selection and
    read-only Markdown, HTML and Manifest source. HTML is deliberately not
@@ -65,6 +66,14 @@ disabled until then or until the database change is reverted.
 
 The UI uses a bounded Qt thread pool for synchronous service calls. The service
 has no Qt dependency and uses the same Queue and SQLite database as the CLI.
+Each queue/catalog snapshot and each inspector read uses one SQLite transaction
+so task state, related rows and history describe one committed database view.
+A completed or failed mutation or worker invalidates outstanding older view
+reads and requests a fresh snapshot. If the selected task differs between a
+snapshot and inspector result, the UI refreshes rather than displaying mixed
+states. During reconciliation or after a snapshot failure, operations are
+disabled until a fresh snapshot succeeds; Refresh remains available. The
+views are still periodically refreshed, not a continuous database subscription.
 The existing OS worker lock prevents simultaneous queue workers; mutating GUI
 actions are serialized locally. Pause queue stops between chapters; per-task
 pause/cancel remains cooperative at pipeline checkpoints. Closing waits for
@@ -111,3 +120,11 @@ outside the source tree with the independently installed interpreter, using
 `-I`, no PYTHONPATH and a fresh workspace. It exercises delayed and reversed
 read results across two tasks and multiple revisions, real preview/export,
 stable reordering, artifact verification and closing with an outstanding read.
+
+The targeted refresh acceptance is tests/accept_desktop_refresh.py. Run it
+the same way with a fresh workspace. It exercises delayed successful and
+failed snapshots and inspector reads across committed controls, an independent
+database writer, a worker completion, clearing selection, current I/O errors,
+retry and close/reopen. The related test_desktop_service.py cases check that
+the aggregate views remain consistent when a second writer commits at the
+transaction boundary.
