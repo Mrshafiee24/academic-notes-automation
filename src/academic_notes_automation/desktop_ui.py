@@ -111,6 +111,8 @@ class DesktopWindow(QMainWindow):
         self.worker_active = False
         self.detail_pending = False
         self.detail_ident = None
+        self.selection_epoch = 0
+        self.read_epoch = 0
         self.closing = False
         self.close_requested = False
         self.data = {}
@@ -262,9 +264,13 @@ class DesktopWindow(QMainWindow):
     def error(self, error):
         QMessageBox.warning(self, "Operation failed", str(error))
 
-    def action(self, function, done=None):
-        if self.action_pending or self.close_requested:
+    def action(self, function, done=None, *, selection=None):
+        if (self.action_pending or self.close_requested
+                or (selection is not None and selection != self.selection_token())):
             return
+        # A mutation can make pending read-only dialogs obsolete. Its own
+        # target is captured by the caller and must never be retargeted.
+        self.read_epoch += 1
         self.action_pending = True
         self.update_controls()
 
@@ -273,18 +279,18 @@ class DesktopWindow(QMainWindow):
             self.update_controls()
             self.refresh()
             self.refresh_details()
-            if done:
+            if done and (selection is None or selection == self.selection_token()):
                 done(result)
         def failed(message):
             self.action_pending = False
             self.update_controls()
             self.refresh()
-            self.error(message)
+            self.error(f"Task {selection[0]}: {message}" if selection else message)
         self.submit(function, completed, failed)
 
     def selected(self):
-        row = self.table.currentRow()
-        item = self.table.item(row, 0) if row >= 0 else None
+        rows = self.table.selectionModel().selectedRows()
+        item = self.table.item(rows[0].row(), 0) if rows else None
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
     def require_task(self):
@@ -292,6 +298,29 @@ class DesktopWindow(QMainWindow):
         if not ident:
             self.error("Select a task first.")
         return ident
+
+    def selection_token(self):
+        return self.selected(), self.selection_epoch
+
+    def read_token(self):
+        return self.selection_token(), self.read_epoch
+
+    def begin_read(self):
+        self.read_epoch += 1
+        return self.read_token()
+
+    def submit_selected(self, token, function, done):
+        """Only the latest explicit read for the current selection may open a dialog."""
+        if token != self.read_token():
+            return
+
+        def guarded(callback):
+            def deliver(result):
+                if token == self.read_token():
+                    callback(result)
+            return deliver
+
+        self.submit(function, guarded(done), guarded(self.error))
 
     def refresh(self):
         if self.snapshot_pending or self.closing or self.close_requested:
@@ -349,16 +378,18 @@ class DesktopWindow(QMainWindow):
         ident = self.selected()
         if ident != self.detail_ident:
             self.detail_ident = ident
+            self.selection_epoch += 1
             self.detail.setPlainText("Loading chapter…" if ident else "")
             self.history.clear()
             self.revisions.clear()
         if self.detail_pending or not ident:
             return
         self.detail_pending = True
+        token = self.selection_token()
 
         def done(data):
             self.detail_pending = False
-            if self.selected() == ident:
+            if self.selection_token() == token:
                 self.detail.setPlainText(json_text({
                     k: v for k, v in data.items() if k not in {"history", "publications"}}))
                 self.history.setPlainText("\n\n".join(
@@ -374,7 +405,7 @@ class DesktopWindow(QMainWindow):
 
         def failed(message):
             self.detail_pending = False
-            if self.selected() == ident:
+            if self.selection_token() == token:
                 self.detail.setPlainText(message)
                 self.history.clear()
                 self.revisions.clear()
@@ -407,6 +438,7 @@ class DesktopWindow(QMainWindow):
         ident = self.require_task()
         if not ident:
             return
+        selection = self.selection_token()
         if action in ("restart", "cancel") and QMessageBox.question(
             self, action.title(), f"{action.title()} selected task?"
         ) != QMessageBox.StandardButton.Yes:
@@ -424,12 +456,14 @@ class DesktopWindow(QMainWindow):
             except (ValueError, TypeError) as exc:
                 self.error(exc)
                 return
-        self.action(lambda: self.service.queue.control(ident, action, render_config=config))
+        self.action(lambda: self.service.queue.control(ident, action, render_config=config),
+                    selection=selection)
 
     def move_chapter(self, offset):
         ident = self.require_task()
         if ident:
-            self.action(lambda: self.service.move_chapter(ident, offset))
+            self.action(lambda: self.service.move_chapter(ident, offset),
+                        selection=self.selection_token())
 
     def section(self):
         return QInputDialog.getInt(self, "Section", "Section ordinal", 1, 1, 100000)
@@ -437,32 +471,38 @@ class DesktopWindow(QMainWindow):
     def prepare(self):
         ident = self.require_task()
         if ident:
-            self.action(lambda: self.service.queue.generation.prepare(ident))
+            self.action(lambda: self.service.queue.generation.prepare(ident),
+                        selection=self.selection_token())
 
     def prompt(self):
         ident = self.require_task()
         if ident:
+            token = self.begin_read()
             section, ok = self.section()
             if ok:
-                self.submit(lambda: self.service.queue.generation.preview(ident, section),
-                            lambda result: self.text_dialog("Private prompt", result["prompt"]))
+                self.submit_selected(
+                    token, lambda: self.service.queue.generation.preview(ident, section),
+                    lambda result: self.text_dialog("Private prompt", result["prompt"]))
 
     def export_request(self):
         ident = self.require_task()
         if not ident:
             return
+        selection = self.selection_token()
         section, ok = self.section()
         if not ok:
             return
         path, _ = QFileDialog.getSaveFileName(
             self, "Export private request", "section.ana-request.json", "JSON (*.json)")
         if path:
-            self.action(lambda: self.service.export_request(ident, section, Path(path)))
+            self.action(lambda: self.service.export_request(ident, section, Path(path)),
+                        selection=selection)
 
     def import_response(self):
         ident = self.require_task()
         if not ident:
             return
+        selection = self.selection_token()
         section, ok = QInputDialog.getInt(
             self, "Import response", "Section ordinal (0 for legacy or single section)", 0, 0)
         if not ok:
@@ -470,26 +510,31 @@ class DesktopWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Import response", "", "Markdown (*.md *.txt)")
         if path:
             self.action(lambda: self.service.import_response(ident, Path(path), section or None),
-                        lambda report: self.text_dialog("Validation", json_text(report)))
+                        lambda report: self.text_dialog("Validation", json_text(report)),
+                        selection=selection)
 
     def review(self):
         ident = self.require_task()
         if ident:
-            self.submit(lambda: self.service.queue.generation.review_content(ident),
-                        lambda result: self.text_dialog("Private review", json_text(result)))
+            self.submit_selected(
+                self.begin_read(), lambda: self.service.queue.generation.review_content(ident),
+                lambda result: self.text_dialog("Private review", json_text(result)))
 
     def approve(self):
         ident = self.require_task()
+        selection = self.selection_token()
         if ident and QMessageBox.question(
             self, "Approve", "Approve the reviewed content? This is not scientific validation."
         ) == QMessageBox.StandardButton.Yes:
-            self.action(lambda: self.service.queue.generation.approve(ident))
+            self.action(lambda: self.service.queue.generation.approve(ident),
+                        selection=selection)
 
     def verify(self):
         ident = self.require_task()
         if ident:
-            self.submit(lambda: self.service.queue.verify(ident),
-                        lambda _: QMessageBox.information(self, "Integrity", "Artifacts verified."))
+            self.submit_selected(
+                self.begin_read(), lambda: self.service.queue.verify(ident),
+                lambda _: QMessageBox.information(self, "Integrity", "Artifacts verified."))
 
     def text_dialog(self, title, text):
         dialog = QDialog(self)
@@ -505,10 +550,16 @@ class DesktopWindow(QMainWindow):
     def outputs(self):
         ident = self.require_task()
         if ident:
-            self.submit(lambda: self.service.queue.publications(ident),
-                        lambda records: self.choose_publication(ident, records))
+            token = self.begin_read()
+            self.submit_selected(token, lambda: self.service.queue.publications(ident),
+                                 lambda records: self.choose_publication(ident, records, token))
 
-    def choose_publication(self, ident, records):
+    def choose_publication(self, ident, records, token=None):
+        if self.selected() != ident:
+            return
+        token = self.begin_read() if token is None else token
+        if token != self.read_token():
+            return
         published = [r for r in records if r["status"] == "published"]
         if not published:
             self.error("No published artifacts.")
@@ -518,14 +569,18 @@ class DesktopWindow(QMainWindow):
         if not ok:
             return
         attempt = published[labels.index(label)]["attempt"]
-        self.submit(lambda: self.service.publication_summary(ident, attempt),
-                    lambda data: self.choose_artifact(ident, attempt, data))
+        self.submit_selected(token, lambda: self.service.publication_summary(ident, attempt),
+                             lambda data: self.choose_artifact(ident, attempt, data))
 
     def choose_artifact(self, ident, attempt, summary):
+        if self.selected() != ident:
+            return
+        token = self.read_token()
+        selection = self.selection_token()
         action, ok = QInputDialog.getItem(
             self, "Publication", "Action", ["Preview", "Export copy", "Export entire revision"],
             0, False)
-        if not ok:
+        if not ok or token != self.read_token():
             return
         if action == "Preview":
             PublicationPreview(self, ident, attempt, summary).exec()
@@ -535,10 +590,12 @@ class DesktopWindow(QMainWindow):
             if parent:
                 name, ok = QInputDialog.getText(self, "Export revision", "New directory name",
                                                text=f"revision-{attempt}")
-                if ok and name and Path(name).name == name and name not in {".", ".."}:
+                if (ok and name and Path(name).name == name and name not in {".", ".."}
+                        and token == self.read_token()):
                     self.action(lambda: self.service.export_publication(
                         ident, Path(parent) / name, attempt),
-                        lambda path: QMessageBox.information(self, "Export verified", str(path)))
+                        lambda path: QMessageBox.information(self, "Export verified", str(path)),
+                        selection=selection)
             return
         name, ok = QInputDialog.getItem(
             self, "Artifact", "Verified file",
@@ -546,8 +603,9 @@ class DesktopWindow(QMainWindow):
         if not ok:
             return
         path, _ = QFileDialog.getSaveFileName(self, "Export copy", name)
-        if path:
-            self.action(lambda: self.service.export_artifact(ident, name, Path(path), attempt))
+        if path and token == self.read_token():
+            self.action(lambda: self.service.export_artifact(ident, name, Path(path), attempt),
+                        selection=selection)
 
     def chapter_page(self):
         page = QWidget()

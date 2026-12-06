@@ -34,8 +34,13 @@ Preferences if available. To install bundled Chromium explicitly use
    request expose the existing generation plan and completion marker.
    Import a UTF-8 response for each section, review/approve if required, then
    run the queue again. Mock mode is only a deterministic fixture.
-5. Inspect Task, History and Revisions. Changing the selected chapter clears
-   the previous chapter's inspector while the new details load. Chapter arrows reorder chapters within
+5. Inspect Task, History and Revisions. Changing or clearing the selection clears
+   the previous inspector. Late read-only results and errors are discarded if
+   the selection has changed, even when returning to the same chapter. Only
+   the latest explicit Prompt, Review, Verify or Preview / export request can
+   open its result dialog. A confirmed mutation retains its original task ID;
+   if selection changes while it runs, its task-specific success dialog is
+   suppressed, while failures identify the affected task. Chapter arrows reorder chapters within
    their course through the existing queue operation. Rerender accepts JSON
    overrides, preserves cached Markdown and does not request new generation.
 6. Preview / export selects a published revision. The preview browser provides
@@ -89,7 +94,7 @@ No installer or bundled Qt distribution is provided at M5 or M6.
 
 Run the Desktop tests with the optional dependency installed:
 
-    python -m pytest -q tests/test_desktop_service.py tests/test_desktop_ui.py tests/test_desktop_acceptance.py
+    python -m pytest -q tests/test_desktop_service.py tests/test_desktop_ui.py tests/test_desktop_acceptance.py tests/test_desktop_selection.py
     python -m ruff check src tests
 
 The independent installed acceptance is tests/accept_installed_m5.py. Copy it
@@ -100,3 +105,9 @@ widgets, PDF ingestion, manual generation, Chromium rendering, state polling,
 verified previews, full export, child-worker interruption and restart recovery.
 It saves widget screenshots for direct review; offscreen Qt is not a substitute
 for a native Windows interactive usability test.
+
+The targeted selection acceptance is tests/accept_desktop_selection.py. Run it
+outside the source tree with the independently installed interpreter, using
+`-I`, no PYTHONPATH and a fresh workspace. It exercises delayed and reversed
+read results across two tasks and multiple revisions, real preview/export,
+stable reordering, artifact verification and closing with an outstanding read.
