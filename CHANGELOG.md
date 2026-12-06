@@ -2,6 +2,15 @@
 
 ## 0.5.0
 
+- Check opened image identity and metadata around bounded reads, reuse the
+  first accepted resource snapshot within a render, and enforce PNG/JPEG
+  declared pixel budgets before browser decoding.
+- Record hashes of Chromium-returned PNG/PDF bytes and trusted reused captures;
+  bind the prepared manifest and parsed HTML to their exact byte snapshots.
+- Recheck published artifact hashes and inventory after directory rename before
+  completing the SQLite transaction. Add controlled provenance regressions and
+  installed-CLI missing-resource and interrupted-publication acceptance.
+
 - Enforce the local image byte limit on the actual bounded read, not only
   the initial file size; report inaccessible image reads without private paths.
 - Bind engine provenance to the executed JavaScript byte snapshots and

@@ -70,9 +70,20 @@ traversal, redirected paths, SVG and remote images are rejected. Limits:
 8 MiB per image and 32 MiB total encoded image data. The per-image limit
 applies both to the initial file size and to the actual payload; the binary
 read requests at most the limit plus one byte and rejects a larger payload.
-Read failures are reported without exposing local paths. The accepted bytes
-are the same bytes embedded and hashed. The compressed byte limit does not
-bound decoded pixel memory. Actual decoding is required.
+Read failures are reported without exposing local paths. The opened regular
+file's identity and size/timestamp metadata are compared with the checked
+path before and after the read. Observable replacements or modifications
+are rejected. Within one render, repeated references to the same normalized
+path reuse the first accepted byte snapshot; a later render reads it again.
+The accepted bytes are the same bytes embedded and hashed.
+
+PNG IHDR and JPEG frame dimensions are checked before browser decoding:
+at most 16,777,216 declared pixels per image and 33,554,432 per chapter,
+counting every image occurrence. These are conservative input budgets, not
+guarantees of peak decoded memory: compression, animation, decoder overhead
+and browser caches can increase resource use. Actual Chromium decoding is
+still required. File identity and metadata checks do not constitute OS-level
+filesystem isolation or prevent every hostile race.
 Adjacent image-only paragraphs and conventional Figure/Fig.
 or Persian caption paragraphs are grouped. Images scale within page bounds;
 oversized indivisible figures fail rather than clip. Image bytes are hashed
@@ -114,10 +125,21 @@ numbered PNGs 1.png through N.png if enabled, and notes.pdf if enabled.
 PNG dimensions equal CSS page dimensions at device scale 1. PDF uses
 0.75 points per CSS pixel. Before publication the queue verifies artifact
 names and hashes, PNG structure/geometry, PDF count/geometry and manifest
-page-block ordering. Existing M2 staged/prepared publication recovers
+page-block ordering. New academic publications record `capture_sha256` in
+layout schema 2: freshly captured PNG/PDF hashes describe the bytes returned
+by Chromium, and reused artifacts retain their verified previous digests.
+The queue requires these records for new renders and compares them against
+independently hashed files. Historical schema 1/2 publications without the
+new field remain verifiable; capture records are not layout-identity fields.
+The HTML parser hashes the raw bytes it actually decodes. The queue binds
+the prepared manifest to its own serialized text and original artifact hashes.
+After a successful rename, it rechecks the final directory inventory and
+hashes before setting Completed. This adds a linear artifact I/O pass, not
+a second Chromium render. Existing M2 staged/prepared publication recovers
 interruptions before or after directory rename. Old published revisions
 remain immutable; failed attempts retain cached Markdown. Abandoned
-staging directories are retained for diagnosis. Pause/Cancel are cooperative
+directories (including a renamed but rejected attempt) are retained for
+diagnosis; the database publication state is authoritative. Pause/Cancel are cooperative
 at safe boundaries. Physical power loss and hostile concurrent modification
 of the filesystem/database are not covered by these guarantees.
 
@@ -200,17 +222,24 @@ a new output directory. The harness uses the installed CLI, synthetic sources,
 95 multiline string entries, 80 numbered items and a generated raster figure.
 It checks complete default, dark-theme and selected-page publications,
 including 99 hard line breaks, and exercises installed-CLI rejection of
-rehashed structural corruption in a disposable synthetic database. It then
+rehashed structural and capture corruption in a disposable synthetic database. It then
 replaces the authorized raster image without changing its dimensions, rejects
 selective reuse, verifies the previous publication, performs full rerender and
-recaptures the image-bearing page. All five published revisions are verified
-and no additional generation is performed.
+recaptures the image-bearing page, removes/restores the source image, and
+interrupts an actual child process after publication rename but before the
+database commit. A fresh CLI invocation recovers the exact prepared files.
+All six published revisions are verified and no additional generation is
+performed.
 
 Run `python -m pytest -q tests/test_m4_resources.py` for focused regressions
 covering image growth during the read boundary, exact byte limits, read errors,
 engine assets replaced after execution, and manifest replacement at verification
 and reuse boundaries. The fault injections only modify temporary synthetic
 resources; they do not simulate OS-level isolation or hostile filesystem access.
+Run `python -m pytest -q tests/test_m4_provenance.py` for opened-file identity,
+in-place mutation, repeated-resource snapshots, small PNG/JPEG pixel-budget
+fixtures, same-byte HTML parsing, PNG/PDF capture replacement, coordinated
+manifest replacement, rename-boundary mutation and older schema 2 reuse.
 
 ## Semantic structure and publication verification
 

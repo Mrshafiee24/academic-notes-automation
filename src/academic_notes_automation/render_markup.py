@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 import html
+import os
 import re
+import stat
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -20,6 +22,8 @@ ASSETS = Path(__file__).with_name("assets")
 KATEX = ASSETS / "katex"
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_IMAGE_TOTAL = 32 * 1024 * 1024
+MAX_IMAGE_PIXELS = 16 * 1024 * 1024
+MAX_IMAGE_PIXELS_TOTAL = 32 * 1024 * 1024
 
 
 def math_rule(state, silent):
@@ -95,7 +99,48 @@ def render_math(tokens, idx, options, env):
             + html.escape(token.content) + f"</{tag}>")
 
 
-def _image(src: str, root: str | None) -> tuple[str, str]:
+def _raster_pixels(payload: bytes, mime: str) -> int:
+    """Bound declared raster dimensions before submitting bytes to Chromium."""
+    width = height = 0
+    if mime == "image/png":
+        if len(payload) >= 33 and payload[8:16] == b"\x00\x00\x00\x0dIHDR":
+            width = int.from_bytes(payload[16:20], "big")
+            height = int.from_bytes(payload[20:24], "big")
+    else:
+        # Walk bounded JPEG marker segments, without decoding compressed pixels.
+        sof = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+               0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+        pos = 2
+        while pos < len(payload) and payload[pos] == 0xFF:
+            while pos < len(payload) and payload[pos] == 0xFF:
+                pos += 1
+            if pos == len(payload):
+                break
+            marker = payload[pos]
+            pos += 1
+            if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+                continue
+            if marker in {0x00, 0xD8, 0xD9, 0xDA} or pos + 2 > len(payload):
+                break
+            length = int.from_bytes(payload[pos:pos + 2], "big")
+            if length < 2 or pos + length > len(payload):
+                break
+            if marker in sof:
+                if length >= 8:
+                    height = int.from_bytes(payload[pos + 3:pos + 5], "big")
+                    width = int.from_bytes(payload[pos + 5:pos + 7], "big")
+                break
+            pos += length
+    if not width or not height:
+        raise RenderError("IMAGE_DECODE: invalid raster dimensions")
+    pixels = width * height
+    if pixels > MAX_IMAGE_PIXELS:
+        raise RenderError("Image exceeds pixel limit")
+    return pixels
+
+
+def _image_snapshot(src: str, root: str | None,
+                    snapshots: dict[Path, tuple[str, str, int]]) -> tuple[str, str, int]:
     if not root or not Path(root).is_dir():
         raise RenderError("Images require an explicitly configured local asset root")
     try:
@@ -110,6 +155,8 @@ def _image(src: str, root: str | None) -> tuple[str, str]:
         raise RenderError("Only relative image paths inside the asset root are allowed")
     base = Path(root)
     path = base.joinpath(*name.split("/"))
+    if path in snapshots:
+        return snapshots[path]
     try:
         valid = (not path.is_reserved() and path.resolve() == path
                  and path.is_file() and path.is_relative_to(base))
@@ -118,21 +165,47 @@ def _image(src: str, root: str | None) -> tuple[str, str]:
     if not valid:
         raise RenderError("Missing or redirected image")
     try:
-        if path.stat().st_size > MAX_IMAGE:
+        before = path.stat()
+        if before.st_size > MAX_IMAGE:
             raise RenderError("Image exceeds resource limit")
         with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+                raise RenderError("Image changed before read")
             payload = stream.read(MAX_IMAGE + 1)
+            after = os.fstat(stream.fileno())
     except OSError:
         raise RenderError("Unable to read local image") from None
     if len(payload) > MAX_IMAGE:
         raise RenderError("Image exceeds resource limit")
+    try:
+        current = path.stat()
+        unchanged = path.resolve() == path and all(
+            os.path.samestat(before, item)
+            and (item.st_size, item.st_mtime_ns, item.st_ctime_ns)
+            == (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            for item in (opened, after, current)
+        )
+    except (OSError, ValueError, RuntimeError):
+        unchanged = False
+    if not unchanged or len(payload) != before.st_size:
+        raise RenderError("Image changed during read")
     if payload.startswith(b"\x89PNG\r\n\x1a\n"):
         mime = "image/png"
     elif payload.startswith(b"\xff\xd8\xff"):
         mime = "image/jpeg"
     else:
         raise RenderError("Only PNG and JPEG image assets are supported")
-    return f"data:{mime};base64," + base64.b64encode(payload).decode("ascii"), sha256(payload).hexdigest()
+    pixels = _raster_pixels(payload, mime)
+    snapshot = (f"data:{mime};base64," + base64.b64encode(payload).decode("ascii"),
+                sha256(payload).hexdigest(), pixels)
+    snapshots[path] = snapshot
+    return snapshot
+
+
+def _image(src: str, root: str | None) -> tuple[str, str]:
+    uri, digest, _ = _image_snapshot(src, root, {})
+    return uri, digest
 
 
 def structured(markdown: str, config: dict) -> tuple[str, list[dict]]:
@@ -151,16 +224,21 @@ def structured(markdown: str, config: dict) -> tuple[str, list[dict]]:
     md.renderer.rules["ana_math"] = render_math
     md.renderer.rules["ana_math_block"] = render_math
     images: list[dict] = []
+    snapshots: dict[Path, tuple[str, str, int]] = {}
     total = 0
+    total_pixels = 0
 
     def image(tokens, idx, options, env):
-        nonlocal total
+        nonlocal total, total_pixels
         token = tokens[idx]
         src = token.attrGet("src") or ""
-        uri, digest = _image(src, config["asset_root"])
+        uri, digest, pixels = _image_snapshot(src, config["asset_root"], snapshots)
         total += len(uri)
+        total_pixels += pixels
         if total > MAX_IMAGE_TOTAL:
             raise RenderError("Total image assets exceed resource limit")
+        if total_pixels > MAX_IMAGE_PIXELS_TOTAL:
+            raise RenderError("Total image assets exceed pixel limit")
         ident = str(len(images) + 1)
         images.append({"id": ident, "sha256": digest})
         alt = html.escape(token.content, quote=True)

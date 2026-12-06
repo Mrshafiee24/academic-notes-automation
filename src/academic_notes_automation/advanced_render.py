@@ -141,11 +141,13 @@ def render_advanced(markdown: str, directory: Path, config: dict,
             if prior is not None:
                 # Reuse only if the entire newly measured layout and static HTML
                 # match the verified historical publication exactly.
-                prior_layout = {k: v for k, v in prior["layout"].items() if k != "selection"}
+                prior_layout = {k: v for k, v in prior["layout"].items()
+                                if k not in {"selection", "capture_sha256"}}
                 if (prior_layout != layout or sha256(final_html.encode("utf-8")).hexdigest()
                         != prior["artifacts"]["notes.html"]):
                     raise RenderError("Layout changed; rerender the entire chapter")
                 layout["selection"] = {"pages": selected, "source_attempt": prior["attempt_id"]}
+            captures = {}
             if config["format"] in ("png", "both"):
                 for entry in layout["pages"]:
                     n = entry["number"]
@@ -158,9 +160,12 @@ def render_advanced(markdown: str, directory: Path, config: dict,
                             shutil.copyfileobj(source, dest)
                         if file_hash(target) != prior["artifacts"][name]:
                             raise RenderError("Reused page integrity mismatch")
+                        captures[name] = prior["artifacts"][name]
                     else:
-                        page.locator(f'.sheet[data-page="{n}"]').screenshot(
+                        captured = page.locator(f'.sheet[data-page="{n}"]').screenshot(
                             path=str(target), animations="disabled")
+                        captures[name] = sha256(captured).hexdigest()
+                        del captured
                     sync_file(target)
                     if validate_png(target) != (w, h):
                         raise RenderError("Unexpected paginated PNG dimensions")
@@ -174,10 +179,14 @@ def render_advanced(markdown: str, directory: Path, config: dict,
                         shutil.copyfileobj(source, dest)
                     if file_hash(target) != prior["artifacts"]["notes.pdf"]:
                         raise RenderError("Reused PDF integrity mismatch")
+                    captures["notes.pdf"] = prior["artifacts"]["notes.pdf"]
                 else:
-                    page.pdf(path=str(target), prefer_css_page_size=True, print_background=True)
+                    captured = page.pdf(path=str(target), prefer_css_page_size=True, print_background=True)
+                    captures["notes.pdf"] = sha256(captured).hexdigest()
+                    del captured
                 sync_file(target)
                 names.append("notes.pdf")
+            layout["capture_sha256"] = captures
         except BrowserError as exc:
             # Browser exceptions can contain private text/paths; retain only our
             # stable diagnostic code and never the complete browser error string.

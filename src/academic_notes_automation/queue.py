@@ -18,10 +18,12 @@ from .foundation import html_from_markdown, mock_generate, render_png
 from .prompts import effective_settings
 from .queue_artifacts import (
     NAMES,
+    ArtifactError,
     digest_artifacts,
     publication_paths,
     sync_file,
     validate_png,
+    verify_capture_hashes,
     verify_publication,
     write_durable,
 )
@@ -636,6 +638,11 @@ class Queue:
             else:
                 verify_publication(stage, hashes, ident, attempt, metadata=metadata)
                 stage.rename(final)
+                # Bind the directory actually published to the prepared bytes.
+                # The structural checks already ran on the staging snapshot.
+                if ({p.name for p in final.iterdir()} != set(hashes)
+                        or digest_artifacts(final, tuple(hashes)) != hashes):
+                    raise ArtifactError("Publication changed during rename")
             # If the process dies after rename and before COMMIT, the prepared record
             # still points to this exact immutable directory on the next launch.
             self._move(db, ident, "Completed", "published", "Exporting")
@@ -702,6 +709,8 @@ class Queue:
                     raise QueueError("Unexpected PNG dimensions")
                 names = NAMES
             hashes = digest_artifacts(staging, names)
+            if layout is not None:
+                verify_capture_hashes(layout, hashes, required=True)
             manifest = {
                 "task_id": ident, "attempt_id": attempt, "chapter_id": chapter.id,
                 "chapter_number": chapter.number, "sources": chapter.references(),
@@ -712,8 +721,12 @@ class Queue:
                 manifest["generation"] = provenance
             if layout is not None:
                 manifest["layout"] = layout
-            write_durable(staging / "manifest.json", json.dumps(manifest, indent=2))
+            manifest_text = json.dumps(manifest, indent=2)
+            expected_hashes = hashes | {"manifest.json": text_hash(manifest_text)}
+            write_durable(staging / "manifest.json", manifest_text)
             hashes = digest_artifacts(staging, (*names, "manifest.json"))
+            if hashes != expected_hashes:
+                raise ArtifactError("Publication differs from prepared manifest snapshot")
             self._prepare_publication(ident, attempt, hashes)
             self._finish_publication(ident, attempt)
         except Exception as exc:

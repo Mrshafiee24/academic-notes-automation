@@ -1,6 +1,7 @@
 """Immutable publication directories and artifact integrity checks."""
 
 import base64
+import codecs
 import json
 import os
 import re
@@ -310,15 +311,21 @@ class _LayoutHTML(HTMLParser):
             raise ArtifactError("Unexpected text outside an HTML layout block")
 
 
-def verify_html_layout(path: Path, layout: dict) -> None:
+def verify_html_layout(path: Path, layout: dict, expected_hash: str) -> None:
     parser = _LayoutHTML()
+    digest_bytes = sha256()
+    decoder = codecs.getincrementaldecoder("utf-8")()
     try:
-        with path.open(encoding="utf-8", newline="") as stream:
+        with path.open("rb") as stream:
             while chunk := stream.read(1024 * 1024):
-                parser.feed(chunk)
+                digest_bytes.update(chunk)
+                parser.feed(decoder.decode(chunk))
+        parser.feed(decoder.decode(b"", final=True))
         parser.close()
     except (UnicodeError, RecursionError) as exc:
         raise ArtifactError("Invalid serialized HTML layout") from exc
+    if digest_bytes.hexdigest() != expected_hash:
+        raise ArtifactError("HTML parsed bytes digest mismatch")
     content = [{"text": "".join(block["text"]), "ids": block["ids"]} for block in parser.content]
     digest = sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     if (parser.stack or parser.roots != 1 or parser.root_depth is not None
@@ -332,6 +339,17 @@ def verify_html_layout(path: Path, layout: dict) -> None:
 
 def _sha256_string(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def verify_capture_hashes(layout: dict, expected: dict[str, str], *,
+                          required: bool = False) -> None:
+    # Older layout schemas do not have a renderer capture record.
+    if not required and "capture_sha256" not in layout:
+        return
+    captures = {name: digest for name, digest in expected.items()
+                if name not in {"notes.md", "notes.html", "manifest.json"}}
+    if layout.get("capture_sha256") != captures:
+        raise ArtifactError("Capture differs from renderer snapshot")
 
 
 def verify_layout(directory: Path, expected: dict[str, str], manifest: dict) -> None:
@@ -415,4 +433,5 @@ def verify_layout(directory: Path, expected: dict[str, str], manifest: dict) -> 
             raise ArtifactError("Invalid PDF data") from exc
     if names != set(expected) or names != {path.name for path in directory.iterdir()}:
         raise ArtifactError("Unexpected paginated artifact set")
-    verify_html_layout(directory / "notes.html", layout)
+    verify_capture_hashes(layout, expected)
+    verify_html_layout(directory / "notes.html", layout, expected["notes.html"])

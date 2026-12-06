@@ -83,6 +83,9 @@ def main():
         assert layout["coverage"] == "verified"
         assert layout["schema"] == 2
         assert layout["rendered_html_sha256"] == hashes["notes.html"]
+        assert layout["capture_sha256"] == {
+            n: h for n, h in hashes.items()
+            if n not in {"notes.md", "notes.html", "manifest.json"}}
         assert layout["engine_sha256"]["pagination"] == file_hash(pkg / "assets/paginate.js")
         assert layout["engine_sha256"]["katex"] == file_hash(pkg / "assets/katex/katex.min.js")
         assert set(hashes) == {p.name for p in folder.iterdir()}
@@ -229,6 +232,38 @@ def main():
             db.execute("UPDATE publications SET hashes=? WHERE attempt=?",
                        (json.dumps(selected_hashes), selected["attempt_id"]))
     assert cli("verify", task) == {"verified": True}
+    # A structurally valid but wrong page must not become trusted merely by
+    # refreshing ordinary artifact hashes. Preserve the renderer capture record.
+    wrong_page = selected_folder / "2.png"
+    original_page = wrong_page.read_bytes()
+    replacement = (selected_folder / "1.png").read_bytes()
+    assert replacement != original_page
+    try:
+        wrong_page.write_bytes(replacement)
+        damaged = json.loads(original_manifest)
+        damaged["artifacts"]["2.png"] = file_hash(wrong_page)
+        manifest_path.write_text(json.dumps(damaged), encoding="utf-8")
+        damaged_hashes = damaged["artifacts"] | {"manifest.json": file_hash(manifest_path)}
+        with q.transaction() as db:
+            db.execute("UPDATE queue_tasks SET artifacts=? WHERE id=?",
+                       (json.dumps(damaged_hashes), task))
+            db.execute("UPDATE publications SET hashes=? WHERE attempt=?",
+                       (json.dumps(damaged_hashes), selected["attempt_id"]))
+        result = subprocess.run(
+            [str(executable), "queue", "--database", str(database), "verify", task],
+            cwd=root, env={**os.environ, "PYTHONUTF8": "1"}, capture_output=True,
+            encoding="utf-8", timeout=120, check=False)
+        assert result.returncode == 2 and "Capture differs from renderer snapshot" in result.stderr
+        print("INSTALLED CLI REJECTED REHASHED CAPTURE CORRUPTION", flush=True)
+    finally:
+        wrong_page.write_bytes(original_page)
+        manifest_path.write_bytes(original_manifest)
+        with q.transaction() as db:
+            db.execute("UPDATE queue_tasks SET artifacts=? WHERE id=?",
+                       (json.dumps(selected_hashes), task))
+            db.execute("UPDATE publications SET hashes=? WHERE attempt=?",
+                       (json.dumps(selected_hashes), selected["attempt_id"]))
+    assert cli("verify", task) == {"verified": True}
     # Replace the authorized image with another valid image of the same
     # dimensions. The old publication embeds its own immutable image bytes.
     asset = assets / "diagram.png"
@@ -262,8 +297,61 @@ def main():
     assert all(recaptured_hashes[n] == h for n, h in fresh_hashes.items()
                if n not in {f"{image_page}.png", "manifest.json"})
     assert inspect(recaptured_folder, recaptured) == image_page
+    # Fail on a missing resource without invalidating the current publication.
+    saved_asset = asset.with_suffix(".saved")
+    asset.rename(saved_asset)
+    try:
+        cli("rerender", task, "--theme", "sepia")
+        assert cli("run", code=1) == [{"id": task, "status": "Failed"}]
+        assert "Missing or redirected image" in q.get(task)["error"]
+        assert q.get(task)["output_dir"] == str(recaptured_folder)
+        assert cli("verify", task) == {"verified": True}
+    finally:
+        saved_asset.rename(asset)
+    # Retry with the installed package in a separate process. Exit after
+    # the real rename, before the SQLite publication transaction commits.
+    cli("retry", task)
+    child = """
+import os
+import sys
+from pathlib import Path
+from academic_notes_automation.queue import Queue
+rename = Path.rename
+def interrupt(path, target):
+    result = rename(path, target)
+    if path.name.startswith(".partial-"):
+        os._exit(37)
+    return result
+Path.rename = interrupt
+Queue(Path(sys.argv[1])).run()
+"""
+    interrupted = subprocess.run(
+        [sys.executable, "-I", "-c", child, str(database)], cwd=root,
+        env={**os.environ, "PYTHONUTF8": "1"}, capture_output=True,
+        encoding="utf-8", timeout=600, check=False)
+    assert interrupted.returncode == 37, interrupted.stderr
+    pending = q.get(task)
+    assert pending["status"] == "Exporting"
+    assert pending["output_dir"] == str(recaptured_folder)
+    prepared = next(p for p in q.publications(task) if p["attempt"] == pending["attempt"])
+    assert prepared["status"] == "prepared"
+    final = Path(prepared["root"]) / (task + "-" + prepared["attempt"])
+    prepared_hashes = json.loads(prepared["hashes"])
+    assert final.is_dir()
+    verify_publication(final, prepared_hashes, task, prepared["attempt"])
+    count = len(q.publications(task))
+    assert cli("run") == [{"id": task, "status": "Completed"}]
+    recovered_folder, recovered, recovered_hashes = verify(task)
+    assert recovered_folder == final and recovered_hashes == prepared_hashes
+    assert len(q.publications(task)) == count
+    assert recovered["layout"]["images"][0]["sha256"] == file_hash(asset)
+    assert recovered["generation"] == manifest["generation"]
+    assert recovered_hashes["notes.md"] == hashes["notes.md"]
+    assert inspect(recovered_folder, recovered) >= 1
+    assert all(file_hash(recaptured_folder / n) == h for n, h in recaptured_hashes.items())
+    print("INSTALLED CLI RECOVERED EXACT PREPARED CAPTURES AFTER EXIT 37", flush=True)
     published = [p for p in q.publications(task) if p["status"] == "published"]
-    assert len(published) == 5
+    assert len(published) == 6
     for record in published:
         folder = Path(record["root"]) / (task + "-" + record["attempt"])
         verify_publication(folder, json.loads(record["hashes"]), task, record["attempt"])
