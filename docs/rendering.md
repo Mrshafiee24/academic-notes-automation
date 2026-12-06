@@ -67,8 +67,13 @@ text to infer intended punctuation direction.
 Explicitly set --asset-root to a local directory. Only relative PNG/JPEG
 references within its canonical root are supported. Absolute paths, schemes,
 traversal, redirected paths, SVG and remote images are rejected. Limits:
-8 MiB per image and 32 MiB total encoded image data. Actual decoding is
-required. Adjacent image-only paragraphs and conventional Figure/Fig.
+8 MiB per image and 32 MiB total encoded image data. The per-image limit
+applies both to the initial file size and to the actual payload; the binary
+read requests at most the limit plus one byte and rejects a larger payload.
+Read failures are reported without exposing local paths. The accepted bytes
+are the same bytes embedded and hashed. The compressed byte limit does not
+bound decoded pixel memory. Actual decoding is required.
+Adjacent image-only paragraphs and conventional Figure/Fig.
 or Persian caption paragraphs are grouped. Images scale within page bounds;
 oversized indivisible figures fail rather than clip. Image bytes are hashed
 and embedded. Preserve original image files for reproducible full rerenders.
@@ -120,8 +125,19 @@ Selected-page recapture requires a verified previous academic publication,
 unchanged Markdown, settings (apart from selection), layout, static HTML
 and engine provenance. The whole chapter is measured again, then selected
 PNGs are recaptured and unselected PNGs and any PDF copied and hash-checked.
+The renderer checks the exact previous manifest byte snapshot against the
+trusted digest stored in the queue before parsing it, so replacement of the
+manifest after verification cannot authorize different reused page hashes.
+The publication verifier also checks the bytes it parses against the trusted
+manifest digest. Engine hashes describe the same UTF-8 byte snapshots supplied
+to Chromium, rather than a subsequent read of the script files.
 This creates a new complete publication, not a subset PDF. If settings,
-assets or layout change, use full rerender. New generation clears selection.
+assets or layout change, use full rerender. Even a same-dimension image
+replacement requires full rerender before subsequent selective recapture.
+Old publications retain their embedded images and remain verifiable.
+These checks do not provide general filesystem race isolation or defend
+against replacement of the entire trusted database and package. New generation
+clears selection.
 
 ## Windows CLI
 
@@ -184,7 +200,17 @@ a new output directory. The harness uses the installed CLI, synthetic sources,
 95 multiline string entries, 80 numbered items and a generated raster figure.
 It checks complete default, dark-theme and selected-page publications,
 including 99 hard line breaks, and exercises installed-CLI rejection of
-rehashed structural corruption in a disposable synthetic database.
+rehashed structural corruption in a disposable synthetic database. It then
+replaces the authorized raster image without changing its dimensions, rejects
+selective reuse, verifies the previous publication, performs full rerender and
+recaptures the image-bearing page. All five published revisions are verified
+and no additional generation is performed.
+
+Run `python -m pytest -q tests/test_m4_resources.py` for focused regressions
+covering image growth during the read boundary, exact byte limits, read errors,
+engine assets replaced after execution, and manifest replacement at verification
+and reuse boundaries. The fault injections only modify temporary synthetic
+resources; they do not simulate OS-level isolation or hostile filesystem access.
 
 ## Semantic structure and publication verification
 

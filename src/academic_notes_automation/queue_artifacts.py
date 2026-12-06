@@ -145,7 +145,10 @@ def verify_publication(directory: Path, expected: dict[str, str],
             or len(expected) > 504
             or digest_artifacts(directory, tuple(expected)) != expected):
         raise ArtifactError("Artifact digest mismatch")
-    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    snapshot = (directory / "manifest.json").read_bytes()
+    if sha256(snapshot).hexdigest() != expected["manifest.json"]:
+        raise ArtifactError("Manifest digest mismatch")
+    manifest = json.loads(snapshot.decode("utf-8"))
     if (not isinstance(manifest, dict) or manifest.get("task_id") != task_id
             or manifest.get("attempt_id") != attempt or manifest.get("status") != "completed"
             or manifest.get("artifacts") != {name: digest for name, digest in expected.items()

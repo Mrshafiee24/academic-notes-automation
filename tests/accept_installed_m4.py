@@ -16,7 +16,7 @@ from playwright.sync_api import sync_playwright
 import academic_notes_automation as ana
 from academic_notes_automation.documents import file_hash
 from academic_notes_automation.queue import Queue
-from academic_notes_automation.queue_artifacts import validate_png
+from academic_notes_automation.queue_artifacts import validate_png, verify_publication
 
 
 def fixture():
@@ -156,6 +156,7 @@ def main():
                     })),
                     unsafe: document.scripts.length + document.querySelectorAll('a[href],[onerror]').length,
                     image: document.images[0].naturalWidth,
+                    image_page: Number(document.images[0].closest('.sheet').dataset.page),
                     final: document.querySelector('#pages').textContent.includes('FINAL_MARKER')
                 })""")
                 assert not [r for r in requests if r.startswith(("http:", "https:", "file:"))]
@@ -176,6 +177,7 @@ def main():
         assert actual["entries"] == [
             {k: p[k] for k in ("number", "blocks")} for p in expected["layout"]["pages"]]
         assert actual["unsafe"] == 0 and actual["image"] == 320 and actual["final"]
+        return actual["image_page"]
 
     inspect(original, manifest)
     cli("rerender", task, "--theme", "dark", "--width", 900, "--height", 1100)
@@ -227,6 +229,49 @@ def main():
             db.execute("UPDATE publications SET hashes=? WHERE attempt=?",
                        (json.dumps(selected_hashes), selected["attempt_id"]))
     assert cli("verify", task) == {"verified": True}
+    # Replace the authorized image with another valid image of the same
+    # dimensions. The old publication embeds its own immutable image bytes.
+    asset = assets / "diagram.png"
+    old_image = selected["layout"]["images"][0]["sha256"]
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=320, height=160)
+        page.draw_line((20, 130), (300, 130))
+        page.draw_line((20, 130), (20, 20))
+        page.draw_line((20, 35), (280, 120), color=(0.7, 0.2, 0.1), width=3)
+        page.insert_text((40, 20), "Updated synthetic gradient", fontsize=12)
+        page.get_pixmap().save(asset)
+    assert file_hash(asset) != old_image
+    cli("rerender", task, "--selected-pages", 2)
+    assert cli("run", code=1) == [{"id": task, "status": "Failed"}]
+    assert "Layout changed; rerender the entire chapter" in q.get(task)["error"]
+    assert q.get(task)["output_dir"] == str(selected_folder)
+    assert cli("verify", task) == {"verified": True}
+    assert all(file_hash(selected_folder / n) == h for n, h in selected_hashes.items())
+    cli("rerender", task)
+    cli("run")
+    fresh_folder, fresh, fresh_hashes = verify(task)
+    assert fresh["layout"]["images"][0]["sha256"] == file_hash(asset)
+    assert fresh["generation"] == manifest["generation"]
+    assert fresh_hashes["notes.md"] == hashes["notes.md"]
+    image_page = inspect(fresh_folder, fresh)
+    cli("rerender", task, "--selected-pages", image_page)
+    cli("run")
+    recaptured_folder, recaptured, recaptured_hashes = verify(task)
+    assert recaptured["layout"]["selection"] == {
+        "pages": [image_page], "source_attempt": fresh["attempt_id"]}
+    assert all(recaptured_hashes[n] == h for n, h in fresh_hashes.items()
+               if n not in {f"{image_page}.png", "manifest.json"})
+    assert inspect(recaptured_folder, recaptured) == image_page
+    published = [p for p in q.publications(task) if p["status"] == "published"]
+    assert len(published) == 5
+    for record in published:
+        folder = Path(record["root"]) / (task + "-" + record["attempt"])
+        verify_publication(folder, json.loads(record["hashes"]), task, record["attempt"])
+    print(json.dumps({"resource_replacement": "verified", "image_page": image_page,
+                      "previous_image": old_image, "updated_image": file_hash(asset),
+                      "published_revisions": len(published),
+                      "verified_hashes": sum(len(json.loads(p["hashes"])) for p in published)}),
+          flush=True)
     assert sum(e["new"] == "Generating" for e in q.history(task)) == 1
     assert q.check_integrity() and cli("run") == []
     print("INSTALLED M4 COMPLEX ACCEPTANCE PASS", flush=True)

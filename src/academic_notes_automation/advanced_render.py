@@ -56,7 +56,8 @@ def platform_fonts(page) -> list[dict]:
 
 def render_advanced(markdown: str, directory: Path, config: dict,
                     channel: str | None = None, *,
-                    previous: Path | None = None) -> tuple[tuple[str, ...], dict]:
+                    previous: Path | None = None,
+                    previous_manifest_sha256: str | None = None) -> tuple[tuple[str, ...], dict]:
     config = settings(config)
     if config.get("preset") != "academic":
         raise RenderError("Academic preset required")
@@ -70,7 +71,13 @@ def render_advanced(markdown: str, directory: Path, config: dict,
     if selected:
         if previous is None or previous.resolve() != previous or not previous.is_dir():
             raise RenderError("Selective rendering requires a verified previous publication")
-        prior = json.loads((previous / "manifest.json").read_text(encoding="utf-8"))
+        manifest_path = previous / "manifest.json"
+        if manifest_path.resolve() != manifest_path or not manifest_path.is_file():
+            raise RenderError("Missing or redirected previous manifest")
+        snapshot = manifest_path.read_bytes()
+        if sha256(snapshot).hexdigest() != previous_manifest_sha256:
+            raise RenderError("Previous manifest digest mismatch")
+        prior = json.loads(snapshot.decode("utf-8"))
         prior_config = settings(prior["render_config"])
         if (prior_config | {"selected_pages": []}) != (config | {"selected_pages": []}):
             raise RenderError("Selective rendering requires unchanged layout settings")
@@ -80,6 +87,9 @@ def render_advanced(markdown: str, directory: Path, config: dict,
             raise RenderError("Selected page does not exist")
     body, images = structured(markdown, config)
     css = stylesheet(config)
+    # Hash the very same byte snapshots supplied to Chromium.
+    katex_script = (KATEX / "katex.min.js").read_bytes()
+    pagination_script = (ASSETS / "paginate.js").read_bytes()
     w, h = config["width"], config["height"]
     html = document('<main id="source">' + body + '</main><main id="pages"></main>', css)
     names = ["notes.md", "notes.html"]
@@ -98,7 +108,7 @@ def render_advanced(markdown: str, directory: Path, config: dict,
             page.set_default_timeout(30000)
             page.route("**/*", lambda route: route.abort())
             page.set_content(html, wait_until="load")
-            page.add_script_tag(content=(KATEX / "katex.min.js").read_text(encoding="utf-8"))
+            page.add_script_tag(content=katex_script.decode("utf-8"))
             math_count = page.evaluate(MATH_SCRIPT)
             page.evaluate("""async () => {
                 await document.fonts.ready;
@@ -109,7 +119,7 @@ def render_advanced(markdown: str, directory: Path, config: dict,
                 if ([...document.fonts].some(font => font.status === 'error'))
                     throw Error('FONT_LOAD');
             }""")
-            layout = page.evaluate((ASSETS / "paginate.js").read_text(encoding="utf-8"),
+            layout = page.evaluate(pagination_script.decode("utf-8"),
                                    config["segmentation"])
             # The exported HTML contains the rendered DOM, not executable scripts.
             final_html = document(layout.pop("html"), css)
@@ -124,8 +134,8 @@ def render_advanced(markdown: str, directory: Path, config: dict,
                            "katex_version": "0.16.22", "browser_version": browser.version,
                            "fonts_sample": platform_fonts(page),
                            "engine_sha256": {
-                               "katex": file_hash(KATEX / "katex.min.js"),
-                               "pagination": file_hash(ASSETS / "paginate.js"),
+                               "katex": sha256(katex_script).hexdigest(),
+                               "pagination": sha256(pagination_script).hexdigest(),
                                "css": sha256(css.encode("utf-8")).hexdigest(),
                            }})
             if prior is not None:

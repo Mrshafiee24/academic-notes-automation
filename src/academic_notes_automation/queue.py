@@ -683,11 +683,14 @@ class Queue:
             layout = None
             if config.get("preset") == "academic":
                 previous = None
+                previous_manifest_sha256 = None
                 if config["selected_pages"]:
                     self.verify(ident)
                     previous = Path(task["output_dir"])
+                    previous_manifest_sha256 = json.loads(task["artifacts"])["manifest.json"]
                 names, layout = render_advanced(markdown, staging, config, task["channel"],
-                                                previous=previous)
+                                                previous=previous,
+                                                previous_manifest_sha256=previous_manifest_sha256)
             else:
                 html = html_from_markdown(markdown, padding=config["padding"])
                 write_durable(staging / "notes.html", html)

@@ -117,9 +117,15 @@ def _image(src: str, root: str | None) -> tuple[str, str]:
         raise RenderError("Invalid or inaccessible image path") from None
     if not valid:
         raise RenderError("Missing or redirected image")
-    if path.stat().st_size > MAX_IMAGE:
+    try:
+        if path.stat().st_size > MAX_IMAGE:
+            raise RenderError("Image exceeds resource limit")
+        with path.open("rb") as stream:
+            payload = stream.read(MAX_IMAGE + 1)
+    except OSError:
+        raise RenderError("Unable to read local image") from None
+    if len(payload) > MAX_IMAGE:
         raise RenderError("Image exceeds resource limit")
-    payload = path.read_bytes()
     if payload.startswith(b"\x89PNG\r\n\x1a\n"):
         mime = "image/png"
     elif payload.startswith(b"\xff\xd8\xff"):

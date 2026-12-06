@@ -2,6 +2,13 @@
 
 ## 0.5.0
 
+- Enforce the local image byte limit on the actual bounded read, not only
+  the initial file size; report inaccessible image reads without private paths.
+- Bind engine provenance to the executed JavaScript byte snapshots and
+  selective reuse to the trusted previous manifest digest. Verify the same
+  manifest bytes that are parsed; add controlled resource-race regressions
+  and installed-CLI image replacement acceptance.
+
 - Bound fragment-search probes with exponential bracketing and cache ordered
   list indices without weakening semantic or geometric validation.
 - Add repeatable Windows stress/profiling tools, historical rerender acceptance
