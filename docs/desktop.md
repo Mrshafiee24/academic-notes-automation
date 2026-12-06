@@ -9,7 +9,7 @@ Use Python 3.10 or later in a virtual environment:
     .venv\Scripts\ana.exe desktop --workspace .
 
 For a built wheel, install the wheel with its desktop extra, for example
-`pip install "academic_notes_automation-0.6.0-py3-none-any.whl[desktop]"`.
+`pip install "academic_notes_automation-0.9.0-py3-none-any.whl[desktop]"`.
 The base CLI does not import Qt; the optional desktop extra installs
 PySide6-Essentials and its Shiboken dependency. These are separate upstream
 packages with their own licenses (including LGPL/GPL alternatives); ANA does
@@ -34,7 +34,8 @@ Preferences if available. To install bundled Chromium explicitly use
    request expose the existing generation plan and completion marker.
    Import a UTF-8 response for each section, review/approve if required, then
    run the queue again. Mock mode is only a deterministic fixture.
-5. Inspect Task, History and Revisions. Chapter arrows reorder chapters within
+5. Inspect Task, History and Revisions. Changing the selected chapter clears
+   the previous chapter's inspector while the new details load. Chapter arrows reorder chapters within
    their course through the existing queue operation. Rerender accepts JSON
    overrides, preserves cached Markdown and does not request new generation.
 6. Preview / export selects a published revision. The preview browser provides
@@ -82,7 +83,7 @@ Database, prompts, source files, outputs and preferences are local private
 data, not encrypted by ANA. No cloud generation or account automation occurs.
 The rendering limits documented in rendering.md continue to apply.
 The interface uses English labels, with Unicode document titles and content.
-No installer or bundled Qt distribution is provided at M5.
+No installer or bundled Qt distribution is provided at M5 or M6.
 
 ## Acceptance
 
@@ -93,7 +94,8 @@ Run the Desktop tests with the optional dependency installed:
 
 The independent installed acceptance is tests/accept_installed_m5.py. Copy it
 outside the source tree, remove PYTHONPATH and run it using the installed
-interpreter with -I and a new synthetic output root. It exercises actual Qt
+interpreter with -I and a new synthetic output root. Use
+`--expected-version 0.9.0` to repeat the workflow on the M6 wheel. It exercises actual Qt
 widgets, PDF ingestion, manual generation, Chromium rendering, state polling,
 verified previews, full export, child-worker interruption and restart recovery.
 It saves widget screenshots for direct review; offscreen Qt is not a substitute

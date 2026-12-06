@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import __version__
 from .desktop_preferences import PreferencesDialog
 from .desktop_preview import PublicationPreview, artifact_order
 from .desktop_service import DesktopService, load_preferences, save_preferences
@@ -109,13 +110,14 @@ class DesktopWindow(QMainWindow):
         self.snapshot_pending = False
         self.worker_active = False
         self.detail_pending = False
+        self.detail_ident = None
         self.closing = False
         self.close_requested = False
         self.data = {}
         self.pending_preferences = None
         self.action_pending = False
         self.buttons = {}
-        self.setWindowTitle("Academic Notes Automation — Desktop 0.6")
+        self.setWindowTitle(f"Academic Notes Automation — Desktop {__version__}")
         self.resize(1250, 780)
         body = QWidget()
         self.setCentralWidget(body)
@@ -342,13 +344,15 @@ class DesktopWindow(QMainWindow):
 
     def refresh_details(self):
         self.update_controls()
-        if self.detail_pending or self.close_requested:
+        if self.close_requested:
             return
         ident = self.selected()
-        if not ident:
-            self.detail.clear()
+        if ident != self.detail_ident:
+            self.detail_ident = ident
+            self.detail.setPlainText("Loading chapter…" if ident else "")
             self.history.clear()
             self.revisions.clear()
+        if self.detail_pending or not ident:
             return
         self.detail_pending = True
 

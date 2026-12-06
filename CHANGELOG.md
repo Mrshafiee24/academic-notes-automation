@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.0
+
+- Clear stale task, history and revision details when selecting another chapter;
+  show the installed application version in the desktop title.
+- Install and check the optional Qt dependency in Windows CI so desktop
+  regression coverage is not silently omitted.
+- Add real multi-chapter, mixed-provider CLI/DesktopService integration
+  acceptance with manual review, isolated failure, retry, interrupted rename,
+  idempotent recovery, historical export, source hashes and SQLite checks.
+- Record sampled Windows worker-tree working sets and phase duration without
+  adding a monitoring dependency. Retain the native desktop acceptance workflow.
+- Preserve the existing queue, generation, rendering and publication contracts.
+
 ## 0.6.0
 
 - Add optional PySide6 Essentials desktop UI using the existing persistent queue.

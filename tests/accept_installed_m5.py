@@ -37,11 +37,12 @@ from academic_notes_automation.queue_artifacts import verify_publication
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--expected-version", default="0.6.0")
     args = parser.parse_args()
     root = args.root.resolve()
     root.mkdir(parents=True, exist_ok=False)
     assert Path(ana.__file__).is_relative_to(Path(sys.prefix))
-    assert ana.__version__ == "0.6.0" and "PYTHONPATH" not in os.environ
+    assert ana.__version__ == args.expected_version and "PYTHONPATH" not in os.environ
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
     print("Qt platform:", app.platformName(), flush=True)

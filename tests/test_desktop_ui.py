@@ -2,6 +2,7 @@
 
 import os
 import time
+from threading import Event
 
 import pytest
 
@@ -39,6 +40,53 @@ def test_window_async_snapshot(tmp_path):
         wait(lambda: not window.worker_active)
         wait(lambda: service.queue.get(ident)["status"] == "Awaiting User")
     finally:
+        window.timer.stop()
+        wait(lambda: not window.jobs)
+        window.close()
+        app.processEvents()
+
+
+def test_inspector_does_not_display_previous_chapter_while_loading(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    service = DesktopService(Preferences.defaults(tmp_path))
+    source = tmp_path / "source.txt"
+    source.write_text("Synthetic lecture.", encoding="utf-8")
+    first, second = [
+        service.enqueue([(str(source), "all")], project="p", course="c",
+                        number=n, title=f"Chapter {n}") for n in (1, 2)
+    ]
+    entered, release = Event(), Event()
+    details = service.details
+
+    def delayed(ident):
+        if ident == second:
+            entered.set()
+            assert release.wait(10)
+        return details(ident)
+
+    monkeypatch.setattr(service, "details", delayed)
+    window = DesktopWindow(service, tmp_path / "preferences.json")
+    window.show()
+
+    def wait(predicate):
+        deadline = time.monotonic() + 10
+        while not predicate() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.01)
+        assert predicate()
+
+    try:
+        wait(lambda: window.table.rowCount() == 2 and first in window.detail.toPlainText())
+        window.timer.stop()
+        window.table.selectRow(1)
+        wait(entered.is_set)
+        assert first not in window.detail.toPlainText()
+        assert not window.history.toPlainText()
+        assert not window.revisions.toPlainText()
+        release.set()
+        wait(lambda: second in window.detail.toPlainText())
+    finally:
+        release.set()
         window.timer.stop()
         wait(lambda: not window.jobs)
         window.close()
