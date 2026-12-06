@@ -133,9 +133,16 @@ independently hashed files. Historical schema 1/2 publications without the
 new field remain verifiable; capture records are not layout-identity fields.
 The HTML parser hashes the raw bytes it actually decodes. The queue binds
 the prepared manifest to its own serialized text and original artifact hashes.
-After a successful rename, it rechecks the final directory inventory and
-hashes before setting Completed. This adds a linear artifact I/O pass, not
-a second Chromium render. Existing M2 staged/prepared publication recovers
+Artifact hashing checks the opened regular-file identity and size/timestamp
+metadata against the checked path. It reads at most the observed size plus
+one byte, rejects premature EOF or observable mutation, and rechecks the
+path after reading. This preserves streaming hashing and does not provide
+an operating-system sandbox or protection against every possible race.
+Before setting Completed, both normal publication and recovery of an
+already renamed directory recheck the final inventory and artifact hashes.
+Recovery now performs the same final guard as the normal rename path,
+adding one linear artifact digest pass to that recovery path only, not a
+second Chromium render. Existing M2 staged/prepared publication recovers
 interruptions before or after directory rename. Old published revisions
 remain immutable; failed attempts retain cached Markdown. Abandoned
 directories (including a renamed but rejected attempt) are retained for
@@ -226,8 +233,11 @@ rehashed structural and capture corruption in a disposable synthetic database. I
 replaces the authorized raster image without changing its dimensions, rejects
 selective reuse, verifies the previous publication, performs full rerender and
 recaptures the image-bearing page, removes/restores the source image, and
-interrupts an actual child process after publication rename but before the
-database commit. A fresh CLI invocation recovers the exact prepared files.
+interrupts an actual child process after the durable manifest write but
+before preparation, and after publication rename but before database commit.
+Recovery abandons the unprepared attempt, rejects a controlled mutation of
+the renamed prepared files after verification, and retains the preceding
+publication. A fresh CLI invocation then recovers an intact prepared attempt.
 All six published revisions are verified and no additional generation is
 performed.
 
@@ -240,6 +250,27 @@ Run `python -m pytest -q tests/test_m4_provenance.py` for opened-file identity,
 in-place mutation, repeated-resource snapshots, small PNG/JPEG pixel-budget
 fixtures, same-byte HTML parsing, PNG/PDF capture replacement, coordinated
 manifest replacement, rename-boundary mutation and older schema 2 reuse.
+Run `python -m pytest -q -rs tests/test_m4_durable.py` for opened-artifact
+identity, premature EOF, resource mutation before capture, manifest fsync
+failure and mutation of a renamed publication during recovery. The actual
+file symlink case skips on platforms that do not grant creation privileges.
+A portable injected resolution/open mismatch also exercises the opened-image
+identity guard without requiring symlink privileges; it is not an OS symlink test.
+The installed-only `tests/benchmark_m4_durable.py` measures normal publication
+and renamed-prepared recovery wall time, digest calls, files and logical
+bytes. Compare runs using identical fixtures, separate output roots and
+isolated installations; logical bytes are not measured physical disk I/O.
+
+On Windows/Python 3.10.9, three alternating runs per installed candidate
+(640 x 480, light, five pages, nine artifacts) preserved the input, HTML,
+image and engine hashes. Compared with 24c5d39, median normal worker time
+was 4.144 s versus 5.208 s; median digest time was 174.41 ms versus
+189.77 ms, with four passes and 35 file hashes in both cases. Renamed
+prepared recovery took 304.83 ms versus 359.46 ms (median), with one
+versus two digest passes and nine versus 18 file hashes. Logical recovery
+read volume was 653,657 versus 1,307,312 bytes. The sample is too small
+to attribute the full worker-time difference to the changes; artifact
+sizes may vary slightly between captures.
 
 ## Semantic structure and publication verification
 

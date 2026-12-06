@@ -5,6 +5,7 @@ import codecs
 import json
 import os
 import re
+import stat
 import struct
 import zlib
 from hashlib import sha256
@@ -13,7 +14,6 @@ from pathlib import Path
 
 import pymupdf
 
-from .documents import file_hash
 from .render_config import settings
 
 NAMES = ("notes.md", "notes.html", "1.png")
@@ -125,6 +125,35 @@ def sync_file(path: Path) -> None:
         os.fsync(stream.fileno())
 
 
+def _same_artifact(before, after) -> bool:
+    return (stat.S_ISREG(after.st_mode) and os.path.samestat(before, after)
+            and (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            == (after.st_size, after.st_mtime_ns, after.st_ctime_ns))
+
+
+def _artifact_digest(path: Path) -> str:
+    """Hash a bounded, observable stable file snapshot, not an unchecked path."""
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode) or not before.st_size:
+        raise ArtifactError("Missing or redirected artifact")
+    digest = sha256()
+    remaining = before.st_size
+    with path.open("rb") as stream:
+        if not _same_artifact(before, os.fstat(stream.fileno())):
+            raise ArtifactError("Artifact changed before read")
+        while remaining:
+            block = stream.read(min(remaining, 1024 * 1024))
+            if not block:
+                raise ArtifactError("Artifact changed or incomplete read")
+            digest.update(block)
+            remaining -= len(block)
+        if stream.read(1) or not _same_artifact(before, os.fstat(stream.fileno())):
+            raise ArtifactError("Artifact changed during read")
+    if path.resolve() != path or not _same_artifact(before, path.stat()):
+        raise ArtifactError("Artifact changed after read")
+    return digest.hexdigest()
+
+
 def digest_artifacts(directory: Path, names: tuple[str, ...]) -> dict[str, str]:
     if directory.resolve() != directory or not directory.is_dir():
         raise ArtifactError("Invalid artifact directory")
@@ -133,9 +162,9 @@ def digest_artifacts(directory: Path, names: tuple[str, ...]) -> dict[str, str]:
         if name not in (*ALL_NAMES, "notes.pdf") and not re.fullmatch(r"[1-9][0-9]{0,2}\.png", name):
             raise ArtifactError("Unexpected artifact name")
         path = directory / name
-        if path.resolve() != path or not path.is_file() or path.stat().st_size == 0:
+        if path.resolve() != path:
             raise ArtifactError("Missing or redirected artifact")
-        result[name] = file_hash(path)
+        result[name] = _artifact_digest(path)
     return result
 
 

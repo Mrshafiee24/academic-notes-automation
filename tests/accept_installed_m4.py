@@ -308,28 +308,93 @@ def main():
         assert cli("verify", task) == {"verified": True}
     finally:
         saved_asset.rename(asset)
-    # Retry with the installed package in a separate process. Exit after
-    # the real rename, before the SQLite publication transaction commits.
+    # Retry with the installed package in a separate process. Interrupt both
+    # after the actual durable manifest write and after publication rename.
     cli("retry", task)
     child = """
 import os
 import sys
 from pathlib import Path
+from academic_notes_automation import queue as queue_module
 from academic_notes_automation.queue import Queue
 rename = Path.rename
+write = queue_module.write_durable
+phase = sys.argv[2]
+def interrupt_write(path, text):
+    write(path, text)
+    if path.name == "manifest.json":
+        os._exit(38)
 def interrupt(path, target):
     result = rename(path, target)
     if path.name.startswith(".partial-"):
         os._exit(37)
     return result
-Path.rename = interrupt
+if phase == "flush":
+    queue_module.write_durable = interrupt_write
+else:
+    Path.rename = interrupt
 Queue(Path(sys.argv[1])).run()
 """
-    interrupted = subprocess.run(
-        [sys.executable, "-I", "-c", child, str(database)], cwd=root,
-        env={**os.environ, "PYTHONUTF8": "1"}, capture_output=True,
-        encoding="utf-8", timeout=600, check=False)
-    assert interrupted.returncode == 37, interrupted.stderr
+    def run_child(code, phase, expected):
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", code, str(database), phase], cwd=root,
+            env={**os.environ, "PYTHONUTF8": "1"}, capture_output=True,
+            encoding="utf-8", timeout=600, check=False)
+        assert result.returncode == expected, (phase, result.stderr, result.stdout)
+
+    run_child(child, "flush", 38)
+    flushed = q.get(task)
+    assert flushed["status"] == "Rendering" and flushed["output_dir"] == str(recaptured_folder)
+    staged = next(p for p in q.publications(task) if p["attempt"] == flushed["attempt"])
+    assert staged["status"] == "staging" and staged["hashes"] is None
+    staging = Path(staged["root"]) / (".partial-" + task + "-" + staged["attempt"])
+    assert (staging / "manifest.json").is_file()
+    assert not (Path(staged["root"]) / (task + "-" + staged["attempt"])).exists()
+    assert cli("verify", task) == {"verified": True}
+    run_child(child, "rename", 37)
+    assert next(p for p in q.publications(task) if p["attempt"] == staged["attempt"])["status"] == "abandoned"
+    interrupted = q.get(task)
+    assert interrupted["status"] == "Exporting"
+    assert interrupted["output_dir"] == str(recaptured_folder)
+    corrupted = next(p for p in q.publications(task) if p["attempt"] == interrupted["attempt"])
+    assert corrupted["status"] == "prepared"
+    # Fault injection at the newly protected recovery-only boundary: mutate
+    # the prepared directory after its structural verification returns.
+    corrupt_recovery = """
+import sys
+from pathlib import Path
+from academic_notes_automation import queue as queue_module
+from academic_notes_automation.queue import Queue
+q = Queue(Path(sys.argv[1]))
+ident = sys.argv[2]
+task = q.get(ident)
+final = Path(task["output_root"]) / (ident + "-" + task["attempt"])
+verify = queue_module.verify_publication
+injected = []
+def mutate(directory, *args, **kwargs):
+    verify(directory, *args, **kwargs)
+    if directory == final:
+        target = directory / "2.png"
+        previous = target.read_bytes()
+        replacement = (directory / "1.png").read_bytes()
+        assert previous != replacement
+        target.write_bytes(replacement)
+        injected.append(True)
+queue_module.verify_publication = mutate
+assert q.run() == [ident] and injected == [True]
+assert q.get(ident)["status"] == "Failed"
+"""
+    run_child(corrupt_recovery, task, 0)
+    assert q.get(task)["status"] == "Failed"
+    assert q.get(task)["error"] == "ArtifactRecoveryError"
+    assert q.get(task)["output_dir"] == str(recaptured_folder)
+    assert next(p for p in q.publications(task) if p["attempt"] == corrupted["attempt"])["status"] == "abandoned"
+    assert cli("verify", task) == {"verified": True}
+    assert cli("run") == []
+    assert all(file_hash(recaptured_folder / n) == h for n, h in recaptured_hashes.items())
+    print("INSTALLED CLI REJECTED MUTATED PREPARED RECOVERY AFTER EXIT 38/37", flush=True)
+    cli("retry", task)
+    run_child(child, "rename", 37)
     pending = q.get(task)
     assert pending["status"] == "Exporting"
     assert pending["output_dir"] == str(recaptured_folder)

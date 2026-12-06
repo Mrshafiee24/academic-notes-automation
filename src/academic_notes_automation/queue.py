@@ -638,11 +638,11 @@ class Queue:
             else:
                 verify_publication(stage, hashes, ident, attempt, metadata=metadata)
                 stage.rename(final)
-                # Bind the directory actually published to the prepared bytes.
-                # The structural checks already ran on the staging snapshot.
-                if ({p.name for p in final.iterdir()} != set(hashes)
-                        or digest_artifacts(final, tuple(hashes)) != hashes):
-                    raise ArtifactError("Publication changed during rename")
+            # The same final guard applies to a normal rename and to recovery
+            # of an already renamed, verified directory.
+            if ({p.name for p in final.iterdir()} != set(hashes)
+                    or digest_artifacts(final, tuple(hashes)) != hashes):
+                raise ArtifactError("Publication changed before completion")
             # If the process dies after rename and before COMMIT, the prepared record
             # still points to this exact immutable directory on the next launch.
             self._move(db, ident, "Completed", "published", "Exporting")

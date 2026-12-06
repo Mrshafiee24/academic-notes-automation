@@ -2,6 +2,12 @@
 
 ## 0.5.0
 
+- Bind artifact digests to the checked regular-file identity and metadata,
+  bound hashing to the observed file size, and reject premature EOF.
+- Apply the final inventory and digest guard to recovery of an already
+  renamed publication as well as normal publication. Exercise interrupted
+  durable manifest writes, mutated prepared recovery and manifest fsync failure.
+
 - Check opened image identity and metadata around bounded reads, reuse the
   first accepted resource snapshot within a render, and enforce PNG/JPEG
   declared pixel budgets before browser decoding.
