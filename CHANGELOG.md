@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- Add optional PySide6 Essentials desktop UI using the existing persistent queue.
+- Add structured durable preferences, document selection/drop, chapter ordering,
+  live pipeline state, cooperative controls, history and revision inspection.
+- Preview verified Markdown/HTML as inert text and PNG/PDF pages as images.
+- Export verified artifacts or complete revisions with a final export manifest,
+  no overwrite of existing destinations and protection of publication directories.
+- Add synthetic Service/Qt regressions and installed desktop acceptance.
+
 ## 0.5.0
 
 - Bind artifact digests to the checked regular-file identity and metadata,

@@ -87,3 +87,12 @@ sequence during normal publication and recovery. No provider is needed when
 rerendering intact cached Markdown. Selected-page recapture requires the
 same complete measured layout and static HTML as a verified previous output.
 See [rendering internals and CLI](rendering.md).
+
+## M5 desktop
+
+The optional desktop entry point loads Qt lazily. desktop_service.py adapts
+the existing Queue and generation contracts without a second task database.
+desktop_ui.py schedules local service operations in a bounded thread pool;
+desktop_preferences.py and desktop_preview.py isolate configuration and
+verified artifact navigation. GUI actions use the same persistent state machine
+and publication records as CLI actions. See [desktop guide](desktop.md).

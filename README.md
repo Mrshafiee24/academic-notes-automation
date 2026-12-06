@@ -1,6 +1,17 @@
 # Academic Notes Automation (ANA)
 
-Local-first academic notes workflow for Python 3.10+ and Windows. Version 0.5.0 adds offline academic rendering, mathematical typesetting, bidirectional layout, semantic pagination and PNG/PDF export. Independent of ChatGPT Notes Capture.
+Local-first academic notes workflow for Python 3.10+ and Windows. Version 0.6.0 adds an optional PySide6 desktop application over the existing local queue, generation and offline academic rendering pipeline. Independent of ChatGPT Notes Capture.
+
+## Desktop application (M5)
+
+    .venv\Scripts\python.exe -m pip install -e ".[desktop,dev]"
+    .venv\Scripts\ana.exe desktop --workspace .
+
+Use the Preferences dialog to select the database, output directory, provider,
+browser and rendering defaults. The default browser channel is installed Chrome.
+The desktop supports local document selection/drop, chapter ordering, manual
+response import, queue controls, history, verified previews and revision export.
+See the [desktop guide](docs/desktop.md) for workflow, recovery and limitations.
 
 ## Setup
 
